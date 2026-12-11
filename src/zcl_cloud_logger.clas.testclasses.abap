@@ -1579,7 +1579,6 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD when_merge_then_items_copied.
-    " Needs the real Application Log runtime: the off-stack stub does not copy items.
     " The source is freed before the check: the copied item must survive the
     " release of the log it came from.
     DATA(second) = secondary_logger( 'ITEMS' ).
