@@ -5,6 +5,12 @@ All notable changes to ABAP Cloud Logger are documented here. The format follows
 [Semantic Versioning](https://semver.org/). The installed version is available at
 runtime as `zif_cloud_logger=>c_version`.
 
+## [Unreleased]
+
+### Changed
+- Off-stack: `when_merge_then_items_copied` runs again, because open-abap-bal now implements
+  `add_all_items_from_other_log`. No test is skipped off-stack any more.
+
 ## [2.4.1] - 2026-11-23
 
 Four small corrections after a review of 2.4.0. No signature changed. Verified on S/4HANA
