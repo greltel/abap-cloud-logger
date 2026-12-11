@@ -62,9 +62,8 @@ The abaplint configuration enforces most of it; the points people most often tri
   registers every `src/*.aplo.json` in BALOBJ / BALSUB, so the Application Log object check
   works there too. A new Application Log object only needs its `.aplo.json` in `src`.
 * A test that still cannot run off-stack is skipped via `options.skip` in
-  `abap_transpile.json` with a note saying why. Today that is one test:
-  `ltc_cloud_logger->when_merge_then_items_copied` (the stub of
-  `add_all_items_from_other_log` copies nothing). It must be green in ADT.
+  `abap_transpile.json` with a note saying why, and must be green in ADT. Today no test
+  is skipped.
 
 ## What the off-stack pipeline does not catch
 
@@ -91,8 +90,6 @@ And the other direction — things the system does right that the off-stack runt
 The Application Log and XCO stubs are simpler than the kernel. A green pipeline says nothing
 about these; check them in ADT when you touch the code around them:
 
-* `if_bali_log~add_all_items_from_other_log` is an empty stub: `merge_logs( )` never moves
-  items off-stack.
 * `xco_cp_bal=>for` is unbound: the emergency log cannot run off-stack. The logger reaches it
   only through `zif_cloud_logger_persistence`, and the tests use the spy.
 * `cl_bali_header_setter=>create` skips its checks for an initial object; the kernel does not.
