@@ -43,14 +43,6 @@
     "setup": {
       "filename": "../offstack/setup.mjs",
       "preFunction": "setup"
-    },
-    "skip": [
-      {
-        "object": "ZCL_CLOUD_LOGGER",
-        "class": "ltc_cloud_logger",
-        "method": "when_merge_then_items_copied",
-        "note": "open-abap-bal: add_all_items_from_other_log does not copy items. Runs in ADT only."
-      }
-    ]
+    }
   }
 }
