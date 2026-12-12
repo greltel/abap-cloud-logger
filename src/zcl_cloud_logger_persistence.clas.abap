@@ -72,16 +72,9 @@ CLASS zcl_cloud_logger_persistence IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD zif_cloud_logger_persistence~mirror_exception.
-    " XCO knows error, warning, information and success: A and X are errors there
-    DATA(xco_severity) = SWITCH symsgty( severity
-                                         WHEN zif_cloud_logger=>c_message_type-abandon
-                                           OR zif_cloud_logger=>c_message_type-terminate
-                                           THEN zif_cloud_logger=>c_message_type-error
-                                         ELSE severity ).
-
     emergency_log->add_exception(
         ix_exception = exception
-        io_severity  = xco_cp=>message( VALUE #( msgty = xco_severity ) )->get_type( ) ).
+        io_severity  = xco_cp=>message( VALUE #( msgty = severity ) )->get_type( ) ).
   ENDMETHOD.
 
   METHOD entry_from_item.

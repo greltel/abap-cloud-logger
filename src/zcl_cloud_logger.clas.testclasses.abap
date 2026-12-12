@@ -184,6 +184,10 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS when_merge_then_items_copied    FOR TESTING RAISING cx_static_check.
     METHODS given_empty_saved_then_load_ok  FOR TESTING RAISING cx_static_check.
 
+    " messages without message class
+    METHODS given_no_class_vars_then_text   FOR TESTING RAISING cx_static_check.
+    METHODS given_no_class_no_vars_ignored  FOR TESTING RAISING cx_static_check.
+
 ENDCLASS.
 
 
@@ -1608,6 +1612,32 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
                                         msg = `The loaded logger must be attached to the saved log` ).
   ENDMETHOD.
 
+  METHOD given_no_class_vars_then_text.
+    cut->log_message_add( VALUE #( msgty = 'E'
+                                   msgv1 = 'Order 4711'
+                                   msgv2 = 'not found' ) ).
+
+    DATA(messages) = cut->get_messages( ).
+
+    cl_abap_unit_assert=>assert_equals( act = lines( messages )
+                                        exp = 1
+                                        msg = `A message without class but with variables must be logged` ).
+    cl_abap_unit_assert=>assert_equals( act = messages[ 1 ]-message
+                                        exp = `Order 4711 not found`
+                                        msg = `Without message class the variables are the text` ).
+    cl_abap_unit_assert=>assert_equals( act = messages[ 1 ]-type
+                                        exp = 'E'
+                                        msg = `The severity of the message must be kept` ).
+  ENDMETHOD.
+
+  METHOD given_no_class_no_vars_ignored.
+    cut->log_message_add( VALUE #( msgty = 'E' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
+                                        exp = 0
+                                        msg = `A message without class and without variables says nothing` ).
+  ENDMETHOD.
+
 ENDCLASS.
 
 
@@ -1906,6 +1936,7 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_trail_then_fixed_stamp    FOR TESTING RAISING cx_static_check.
     METHODS given_sy_message_then_logged    FOR TESTING RAISING cx_static_check.
     METHODS given_no_sy_message_ignored     FOR TESTING RAISING cx_static_check.
+    METHODS given_sy_type_only_ignored      FOR TESTING RAISING cx_static_check.
     METHODS when_save_then_persisted_once   FOR TESTING RAISING cx_static_check.
     METHODS when_save_then_flags_passed     FOR TESTING RAISING cx_static_check.
     METHODS given_no_db_save_no_persist     FOR TESTING RAISING cx_static_check.
@@ -1918,7 +1949,9 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_loaded_then_add_appends FOR TESTING RAISING cx_static_check.
     METHODS given_loaded_then_save_same FOR TESTING RAISING cx_static_check.
 
+    "! A logger attached to a loaded log, built the way load( ) builds it
     METHODS attach_to_prepared_log
+      IMPORTING expiry_date   TYPE d OPTIONAL
       RETURNING VALUE(result) TYPE REF TO zif_cloud_logger
       RAISING   cx_static_check.
 
@@ -1952,6 +1985,10 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_no_emergency_no_mirror    FOR TESTING RAISING cx_static_check.
     METHODS when_freed_then_no_persistence  FOR TESTING RAISING cx_static_check.
     METHODS given_freed_emergency_contract  FOR TESTING RAISING cx_static_check.
+    METHODS given_context_then_mirrored     FOR TESTING RAISING cx_static_check.
+    METHODS given_fatal_text_then_mirror_e  FOR TESTING RAISING cx_static_check.
+    METHODS given_fatal_msg_then_mirror_e   FOR TESTING RAISING cx_static_check.
+    METHODS given_fatal_exc_then_mirror_e   FOR TESTING RAISING cx_static_check.
 
     METHODS emergency_logger
       IMPORTING ext_number    TYPE cl_bali_header_setter=>ty_external_id DEFAULT 'EMERGENCY'
@@ -1977,6 +2014,9 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     " registry and expiry
     METHODS given_explicit_default_expiry   FOR TESTING RAISING cx_static_check.
     METHODS given_reset_then_expiry_synced  FOR TESTING RAISING cx_static_check.
+    METHODS given_loaded_old_expiry_reset   FOR TESTING RAISING cx_static_check.
+    METHODS given_old_expiry_then_default   FOR TESTING RAISING cx_static_check.
+    METHODS given_far_expiry_then_kept      FOR TESTING RAISING cx_static_check.
 
     "! A log as the persistence adapter returns it: two items, two entries
     METHODS persisted_log
@@ -2060,6 +2100,7 @@ CLASS ltc_logger_contract DEFINITION FINAL
     METHODS when_freed_then_same            FOR TESTING RAISING cx_static_check.
     METHODS when_filtered_then_same         FOR TESTING RAISING cx_static_check.
     METHODS when_lower_sev_searched_same    FOR TESTING RAISING cx_static_check.
+    METHODS when_no_class_then_same         FOR TESTING RAISING cx_static_check.
 
     METHODS observed
       IMPORTING logger        TYPE REF TO zif_cloud_logger
@@ -2215,6 +2256,16 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         msg = `An empty SY message must not produce a blank entry` ).
   ENDMETHOD.
 
+  METHOD given_sy_type_only_ignored.
+    system->set_message( VALUE #( msgty = 'E' ) ).
+
+    cut->log_syst_add( ).
+
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
+                                        exp = 0
+                                        msg = `A SY message without class and variables must not become an entry` ).
+  ENDMETHOD.
+
   METHOD when_save_then_persisted_once.
     cut->log_string_add( `to be saved` ).
 
@@ -2312,10 +2363,13 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
   METHOD attach_to_prepared_log.
     DATA(loaded) = persisted_log( ).
 
+    IF expiry_date IS NOT INITIAL.
+      loaded-expiry_date = expiry_date.
+    ENDIF.
+
     result = NEW zcl_cloud_logger( object      = loaded-object
                                    subobject   = loaded-subobject
                                    ext_number  = loaded-external_id
-                                   expiry_date = loaded-expiry_date
                                    system      = system
                                    persistence = persistence
                                    loaded_log  = loaded ).
@@ -2858,6 +2912,67 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         msg = `A released instance must not reach the database` ).
   ENDMETHOD.
 
+  METHOD given_context_then_mirrored.
+    DATA(logger) = emergency_logger( ).
+    logger->set_context( `Order 4711` ).
+
+    logger->log_string_add( string = `price missing`
+                            msgty  = 'E' ).
+
+    DATA(mirrored) = persistence->mirrored_messages.
+
+    cl_abap_unit_assert=>assert_equals( act = mirrored[ 1 ]-msgv1
+                                        exp = '[Order 4711] price missing'
+                                        msg = `The emergency log must say which document a text belongs to` ).
+  ENDMETHOD.
+
+  METHOD given_fatal_text_then_mirror_e.
+    DATA(logger) = emergency_logger( ).
+
+    logger->log_string_add( string = `run aborted`
+                            msgty  = 'A' ).
+
+    DATA(mirrored) = persistence->mirrored_messages.
+    DATA(entries)  = logger->get_messages( ).
+
+    cl_abap_unit_assert=>assert_equals( act = mirrored[ 1 ]-msgty
+                                        exp = 'E'
+                                        msg = `The emergency log has no abandon: the text must arrive as error` ).
+    cl_abap_unit_assert=>assert_equals( act = entries[ 1 ]-type
+                                        exp = 'A'
+                                        msg = `The main log must keep the severity as it was given` ).
+  ENDMETHOD.
+
+  METHOD given_fatal_msg_then_mirror_e.
+    DATA(logger) = emergency_logger( ).
+
+    logger->log_message_add( VALUE #( msgty = 'X'
+                                      msgid = 'CL'
+                                      msgno = '000'
+                                      msgv1 = 'terminated' ) ).
+
+    DATA(mirrored) = persistence->mirrored_messages.
+    DATA(entries)  = logger->get_messages( ).
+
+    cl_abap_unit_assert=>assert_equals( act = mirrored[ 1 ]-msgty
+                                        exp = 'E'
+                                        msg = `The emergency log has no terminate: the message must arrive as error` ).
+    cl_abap_unit_assert=>assert_equals( act = entries[ 1 ]-type
+                                        exp = 'X'
+                                        msg = `The main log must keep the severity as it was given` ).
+  ENDMETHOD.
+
+  METHOD given_fatal_exc_then_mirror_e.
+    DATA(logger) = emergency_logger( ).
+
+    logger->log_exception_add( exception = NEW cx_sy_zerodivide( )
+                               severity  = 'X' ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->mirrored_severity
+                                        exp = 'E'
+                                        msg = `The emergency log has no terminate: an exception must arrive as error` ).
+  ENDMETHOD.
+
   METHOD when_load_then_attached.
     persistence->answer_load_with( persisted_log( ) ).
 
@@ -3022,6 +3137,50 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = same
                                         exp = logger
                                         msg = `After a reset the new default expiry must not be a conflict` ).
+  ENDMETHOD.
+
+  METHOD given_loaded_old_expiry_reset.
+    " The expiry date of a loaded log was fixed when that log was created. The
+    " log that replaces it must not inherit a date that has passed. load( )
+    " runs on the real clock, so only the old date itself can be ruled out here
+    DATA(loaded) = persisted_log( ).
+    loaded-expiry_date = '20200101'.
+    persistence->answer_load_with( loaded ).
+    DATA(loaded_logger) = load_through_spy( ).
+
+    loaded_logger->reset_appl_log( ).
+
+    DATA(header) = loaded_logger->get_log_handle( )->get_header( ).
+
+    cl_abap_unit_assert=>assert_differs( act = header->expiry_date
+                                         exp = loaded-expiry_date
+                                         msg = `The log created by a reset must not inherit a past expiry date` ).
+  ENDMETHOD.
+
+  METHOD given_old_expiry_then_default.
+    DATA(attached) = attach_to_prepared_log( '20200101' ).
+
+    attached->reset_appl_log( ).
+
+    DATA(header) = attached->get_log_handle( )->get_header( ).
+
+    cl_abap_unit_assert=>assert_equals(
+        act = header->expiry_date
+        exp = CONV d( ltd_fixed_system=>fixed_date + zif_cloud_logger=>c_default_expiry_days )
+        msg = `A reset must give the new log at least the default retention from today` ).
+  ENDMETHOD.
+
+  METHOD given_far_expiry_then_kept.
+    " persisted_log( ) expires in 2030, years after the fixed date of the tests
+    DATA(attached) = attach_to_prepared_log( ).
+
+    attached->reset_appl_log( ).
+
+    DATA(header) = attached->get_log_handle( )->get_header( ).
+
+    cl_abap_unit_assert=>assert_equals( act = header->expiry_date
+                                        exp = '20301231'
+                                        msg = `A reset must not shorten the retention the loaded log had` ).
   ENDMETHOD.
 
 ENDCLASS.
@@ -3283,6 +3442,20 @@ CLASS ltc_logger_contract IMPLEMENTATION.
     ENDLOOP.
 
     assert_same_with( 1 ).
+  ENDMETHOD.
+
+  METHOD when_no_class_then_same.
+    LOOP AT both INTO DATA(logger).
+      logger->log_message_add( VALUE #( msgty = 'E'
+                                        msgv1 = 'Order 4711'
+                                        msgv2 = 'not found' ) ).
+      logger->log_message_add( VALUE #( msgty = 'e'
+                                        msgv3 = 'third variable only' ) ).
+      logger->log_message_add( VALUE #( msgv4 = 'no severity' ) ).
+      logger->log_message_add( VALUE #( msgty = 'E' ) ).
+    ENDLOOP.
+
+    assert_same_with( 3 ).
   ENDMETHOD.
 
   METHOD when_filtered_then_same.

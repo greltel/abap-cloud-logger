@@ -42,6 +42,12 @@ CLASS zcl_cloud_logger_fake DEFINITION
       IMPORTING symsg TYPE symsg
                 !text TYPE string.
 
+    " As in the real logger: without message class the variables are the text,
+    " and a message without class and without variables is ignored
+    METHODS log_variables_as_text
+      IMPORTING symsg TYPE symsg
+      RAISING   zcx_cloud_logger_error.
+
     " Text of a T100 message, with the fallback rule of the real logger
     METHODS message_text
       IMPORTING symsg         TYPE symsg
@@ -74,7 +80,8 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
     self = me.
     ensure_active( ).
 
-    IF symsg IS INITIAL.
+    IF symsg-msgid IS INITIAL.
+      log_variables_as_text( symsg ).
       RETURN.
     ENDIF.
 
@@ -85,6 +92,15 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
 
     add( symsg = message
          text  = message_text( message ) ).
+  ENDMETHOD.
+
+  METHOD log_variables_as_text.
+    DATA(variables) = zcl_cloud_logger_conversion=>variables_as_text( symsg ).
+
+    IF variables IS NOT INITIAL.
+      zif_cloud_logger~log_string_add( string = variables
+                                       msgty  = symsg-msgty ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_syst_add.

@@ -93,6 +93,24 @@ CLASS zcl_cloud_logger_conversion DEFINITION
                 !search       TYPE symsg
       RETURNING VALUE(result) TYPE abap_boolean.
 
+    "! Returns the severity an entry has in the emergency log. That log knows
+    "! error, warning, information and success only: abandon and terminate are
+    "! written as error there, every other severity as it is.
+    "! @parameter severity | Severity of the entry in the main log
+    "! @parameter result   | Severity of the entry in the emergency log
+    CLASS-METHODS emergency_severity
+      IMPORTING severity      TYPE symsgty
+      RETURNING VALUE(result) TYPE symsgty.
+
+    "! Returns what a message without message class says: its filled variables,
+    "! separated by one blank. Such a message is no T100 message, so there is
+    "! no text to resolve.
+    "! @parameter symsg  | Message without message class
+    "! @parameter result | Text of the variables, empty when none is filled
+    CLASS-METHODS variables_as_text
+      IMPORTING symsg         TYPE symsg
+      RETURNING VALUE(result) TYPE string.
+
   PRIVATE SECTION.
     TYPES text_slices TYPE STANDARD TABLE OF string WITH EMPTY KEY.
 
@@ -375,6 +393,18 @@ CLASS zcl_cloud_logger_conversion IMPLEMENTATION.
                        search = search ) = abap_true
       AND variables_match( symsg  = symsg
                            search = search ) = abap_true ).
+  ENDMETHOD.
+
+  METHOD emergency_severity.
+    result = SWITCH #( severity
+                       WHEN zif_cloud_logger=>c_message_type-abandon
+                         OR zif_cloud_logger=>c_message_type-terminate
+                         THEN zif_cloud_logger=>c_message_type-error
+                       ELSE severity ).
+  ENDMETHOD.
+
+  METHOD variables_as_text.
+    result = condense( |{ symsg-msgv1 } { symsg-msgv2 } { symsg-msgv3 } { symsg-msgv4 }| ).
   ENDMETHOD.
 
   METHOD key_matches.
