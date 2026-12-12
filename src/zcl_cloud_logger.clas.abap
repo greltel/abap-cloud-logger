@@ -99,15 +99,26 @@ CLASS zcl_cloud_logger DEFINITION
     "! persist (db_save) and never mirror to an emergency log. Reading needs the
     "! display authorization for the log object (S_APPL_LOG, activity 03).</p>
     "!
+    "! <p>By default the log is locked for this session, until <em>free( )</em>, until
+    "! <em>reset_appl_log( )</em> replaces it, or until the session ends. A log that
+    "! another session holds raises <em>log_locked</em>. Without the lock, two
+    "! sessions that load the same log both save successfully, and the later save
+    "! replaces the entries of the earlier one. The Application Log does not check
+    "! the lock when it saves: only loggers that take it are kept apart.</p>
+    "!
     "! @parameter handle                 | Application Log handle (BALLOGHNDL) of a saved log
     "! @parameter trim_limit             | Max trail entries, FIFO (default 100; 0 = no trail; negative raises)
+    "! @parameter lock                   | abap_true (default) locks the log for this session;
+    "!                                     abap_false loads it without a lock, for one writer at a time
     "! @parameter result                 | Logger attached to the persisted log
     "! @raising   zcx_cloud_logger_error | Negative trim_limit (invalid_trim_limit), no log with this
-    "!                                     handle (error_in_loading), or a logger with the same handle
-    "!                                     or key is active (already_active)
+    "!                                     handle (error_in_loading), a logger with the same handle
+    "!                                     or key is active (already_active), or another session
+    "!                                     holds the lock (log_locked)
     CLASS-METHODS load
       IMPORTING handle        TYPE balloghndl
-                trim_limit    TYPE i DEFAULT zif_cloud_logger=>c_default_trim_limit
+                trim_limit    TYPE i            DEFAULT zif_cloud_logger=>c_default_trim_limit
+                !lock         TYPE abap_boolean DEFAULT abap_true
       RETURNING VALUE(result) TYPE REF TO zif_cloud_logger
       RAISING   zcx_cloud_logger_error.
 
@@ -179,12 +190,15 @@ CLASS zcl_cloud_logger DEFINITION
     DATA system               TYPE REF TO zif_cloud_logger_system.
     DATA persistence          TYPE REF TO zif_cloud_logger_persistence.
     DATA released             TYPE abap_boolean.
+    " abap_true while this instance holds the lock of the log it loaded
+    DATA lock_held            TYPE abap_boolean.
     DATA effective_expiry     TYPE d.
 
     " load( ) with the database access handed in, so tests can load without a database
     CLASS-METHODS load_from
       IMPORTING handle        TYPE balloghndl
                 trim_limit    TYPE i
+                !lock         TYPE abap_boolean
                 persistence   TYPE REF TO zif_cloud_logger_persistence
       RETURNING VALUE(result) TYPE REF TO zif_cloud_logger
       RAISING   zcx_cloud_logger_error.
@@ -270,6 +284,10 @@ CLASS zcl_cloud_logger DEFINITION
 
     " Keeps the registry in step with the expiry of the log created by a reset
     METHODS update_registered_expiry.
+
+    " Releases the lock taken by load( ); a failure goes to the internal error trail
+    METHODS release_lock
+      IMPORTING method_name TYPE string.
 
     " Records a swallowed problem; either an exception or a plain text is supplied
     METHODS record_internal_error
@@ -420,6 +438,7 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
   METHOD load.
     result = load_from( handle      = handle
                         trim_limit  = trim_limit
+                        lock        = lock
                         persistence = NEW zcl_cloud_logger_persistence( ) ).
   ENDMETHOD.
 
@@ -468,6 +487,25 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                          trim_limit  = trim_limit
                                          persistence = persistence
                                          loaded_log  = loaded ).
+
+    " The Application Log saves a loaded log over what another session saved in
+    " the meantime, and it does not check locks when it saves: only a lock taken
+    " here keeps two writers of the same log apart
+    IF lock = abap_true.
+      TRY.
+          persistence->lock_log( loaded-log ).
+
+        CATCH cx_bali_runtime INTO DATA(lock_error).
+          release_from_memory( loaded-log ).
+
+          RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>log_locked
+                                                      previous   = lock_error
+                                                      log_object = loaded-object
+                                                      log_handle = handle ).
+      ENDTRY.
+
+      logger->lock_held = abap_true.
+    ENDIF.
 
     register( logger ).
     result = logger.
@@ -832,6 +870,9 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       delete_from_database( ).
     ENDIF.
 
+    " After the delete, before the release: the lock belongs to the old log
+    release_lock( `reset_appl_log` ).
+
     " After the delete: the Application Log refuses to delete a released log
     release_from_memory( log_handle ).
 
@@ -860,6 +901,8 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     ENDIF.
 
     released = abap_true.
+    " The trail is cleared below, so a lock that stays is not reported: it ends with the session
+    release_lock( `free` ).
     release_from_memory( log_handle ).
     CLEAR log_handle.
     CLEAR log_messages.
@@ -1210,6 +1253,22 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     IF log IS BOUND.
       log->release_memory( ).
     ENDIF.
+  ENDMETHOD.
+
+  METHOD release_lock.
+    IF lock_held = abap_false.
+      RETURN.
+    ENDIF.
+
+    CLEAR lock_held.
+
+    TRY.
+        persistence->unlock_log( log_handle ).
+
+      CATCH cx_bali_runtime INTO DATA(error).
+        record_internal_error( method_name = method_name
+                               exception   = error ).
+    ENDTRY.
   ENDMETHOD.
 
   METHOD update_registered_expiry.

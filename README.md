@@ -296,6 +296,9 @@ Good to know:
   date"; on S/4HANA 2023 FPS03 `reset_appl_log( abap_true )` nevertheless deleted a saved log
   before its expiry date (checked in SLG1). If your system refuses the delete, the refusal
   is in the internal error trail.
+* An `expiry_date` in the past is not refused: on S/4HANA 2025 FPS01 the Application Log
+  accepts it when the log is created, when entries are added and when it is saved.
+  Housekeeping may delete such a log at its next run.
 * One Application Log holds at most 999,999 items; for more, save and reset per batch.
 * Authorizations (`S_APPL_LOG` for the log object and subobject): activity 03 to read a log
   back with `load( )`, activity 06 to delete one with `reset_appl_log( abap_true )`.
@@ -327,6 +330,24 @@ retention from today when that is later. Loading a log
 that is still held by a live logger in the session — same handle or same key — raises
 `already_active` (`free( )` it first); an unknown handle raises `error_in_loading`; a
 negative `trim_limit` raises `invalid_trim_limit` before the database is read.
+
+`load( )` locks the log for the session, until `free( )`, until `reset_appl_log( )` replaces
+it, or until the session ends. Another session that loads the same log gets `log_locked`;
+`previous` names the user who holds it. Without the lock both sessions save successfully,
+and the later save replaces the entries the earlier one added (measured on S/4HANA 2025
+FPS01). The Application Log does not check the lock when it saves, so the lock protects
+only writers that take it. `load( handle, lock = abap_false )` loads without the lock, for
+callers that make sure of one writer at a time themselves.
+
+```abap
+TRY.
+    DATA(logger) = zcl_cloud_logger=>load( handle ).
+  CATCH zcx_cloud_logger_error INTO DATA(error).
+    IF error->if_t100_message~t100key = zcx_cloud_logger_error=>log_locked.
+      " another session is writing to this log: retry later
+    ENDIF.
+ENDTRY.
+```
 
 ### Reset, merge, free
 
@@ -430,6 +451,7 @@ the class constants:
 | `instance_released` | 009 | writing method called after `free( )` |
 | `error_in_loading` | 010 | `load( )` found no log for the handle (`log_handle` names it) |
 | `already_active` | 011 | `load( )` for a log still held by a live logger in this session (same handle or key) |
+| `log_locked` | 012 | `load( )` for a log that another session holds locked (`log_handle` names it, `previous` the holder) |
 
 The original `cx_bali_runtime` / XCO exception is chained in `previous`, and `log_object`
 names the Application Log object concerned; the message texts show it as `&1`.
@@ -548,7 +570,6 @@ table says exactly where it has been run.
 
 The version history lives in [CHANGELOG.md](CHANGELOG.md). Planned:
 
-* Enqueue / dequeue support of `cl_bali_log_db`.
 * Asynchronous saving via the Background Processing Framework for high-volume scenarios.
 * A RAP service and Fiori dashboard for log analysis.
 

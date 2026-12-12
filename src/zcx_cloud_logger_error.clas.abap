@@ -104,6 +104,17 @@ CLASS zcx_cloud_logger_error DEFINITION
         attr4 TYPE scx_attrname VALUE '',
       END OF already_active.
     CONSTANTS:
+      "! A loaded log could not be locked, typically because another session
+      "! holds the lock; <em>previous</em> names the holder
+      BEGIN OF log_locked,
+        msgid TYPE symsgid VALUE 'Z_CLOUD_LOGGER',
+        msgno TYPE symsgno VALUE '012',
+        attr1 TYPE scx_attrname VALUE 'LOG_HANDLE',
+        attr2 TYPE scx_attrname VALUE '',
+        attr3 TYPE scx_attrname VALUE '',
+        attr4 TYPE scx_attrname VALUE '',
+      END OF log_locked.
+    CONSTANTS:
       "! The instance was released with free( ) and must not be used any more
       BEGIN OF instance_released,
         msgid TYPE symsgid VALUE 'Z_CLOUD_LOGGER',
