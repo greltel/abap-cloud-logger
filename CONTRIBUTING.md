@@ -57,10 +57,11 @@ The abaplint configuration enforces most of it; the points people most often tri
   behaviour of a `log_*` or query method gets a scenario there.
 * The pure conversions are tested in `zcl_cloud_logger_conversion`, the fake's own extras
   (counters, released flag) in `zcl_cloud_logger_fake`.
-* No `WAIT`, no `SELECT`, no `COMMIT WORK` in tests. `RISK LEVEL HARMLESS` means it: a
-  test that writes to the database is not harmless. The only ones are the round trips of
-  `ltc_database_round_trip` (save, then `load( )`), declared `RISK LEVEL DANGEROUS`;
-  every other test that saves or loads goes through the persistence spy.
+* No `WAIT`, no `SELECT`, no `COMMIT WORK` in tests. `RISK LEVEL HARMLESS` means it.
+  The only tests that write to the database are the round trips of
+  `ltc_database_round_trip` (save, then `load( )`): they commit nothing, ABAP Unit rolls
+  the writes back, and no log is left behind. Every other test that saves or loads goes
+  through the persistence spy.
 * Off-stack the tests run against an in-memory SQLite database (`offstack/setup.mjs`), which
   registers every `src/*.aplo.json` in BALOBJ / BALSUB, so the Application Log object check
   works there too. A new Application Log object only needs its `.aplo.json` in `src`.

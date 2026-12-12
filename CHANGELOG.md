@@ -28,11 +28,11 @@ runtime as `zif_cloud_logger=>c_version`.
   was set to ABAP for Cloud Development, so abapGit showed the object as modified right
   after a pull.
 - Tests: the two tests that save a log and load it back through the real Application Log
-  moved to their own class `ltc_database_round_trip`, declared `RISK LEVEL DANGEROUS`,
-  because they write to the Application Log tables and lock the loaded log. They were
-  declared `HARMLESS`. Two other tests that wrote to the database run against the
-  persistence spy now or were dropped as duplicates. Where the client allows only
-  harmless tests, ABAP Unit skips the round trips.
+  moved to their own class `ltc_database_round_trip`; they are the only tests that write
+  to the database, and they commit nothing. On S/4HANA 2025 FPS01 no log of theirs was
+  left after the ABAP Unit runs (SLG1), so they stay `RISK LEVEL HARMLESS`. Two other
+  tests that wrote to the database run against the persistence spy now or were dropped
+  as duplicates.
 - README: an emergency log has no expiry of its own (31.12.9999 on S/4HANA 2025 FPS01); the
   sentence "until they expire" was wrong.
 
