@@ -172,7 +172,10 @@ INTERFACE zif_cloud_logger
   "! Adds the message currently held in the system fields SY-MSG*,
   "! typically right after <em>MESSAGE ... INTO</em>. An empty SY message is
   "! ignored; one without message class is treated like in
-  "! {@link zif_cloud_logger.METH:log_message_add}.
+  "! {@link zif_cloud_logger.METH:log_message_add}. The <em>log_*</em> methods
+  "! leave SY-MSG* as they found them, so the message can still be raised
+  "! (<em>RAISE EXCEPTION ... USING MESSAGE</em>) after it, or anything else,
+  "! was logged.
   "! @parameter self                   | This logger, for chaining
   "! @raising   zcx_cloud_logger_error | The Application Log rejected the entry, or the instance was released
   METHODS log_syst_add
@@ -230,7 +233,9 @@ INTERFACE zif_cloud_logger
   "! Serializes any data object (elementary, structure, table) to JSON via XCO
   "! and logs it as free text (200 characters in the Application Log, complete in
   "! the internal log). Serialization and logging problems are logged as an error
-  "! entry instead of being raised, so a chain is not broken by bad data.
+  "! entry instead of being raised, so a chain is not broken by bad data. The
+  "! entry names the real cause: a JSON problem, or the Application Log
+  "! rejecting the entry.
   "! @parameter data                   | Data object to serialize
   "! @parameter msgty                  | Severity, defaults to warning
   "! @parameter self                   | This logger, for chaining

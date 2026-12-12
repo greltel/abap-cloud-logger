@@ -49,6 +49,12 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS teardown.
 
     " helpers
+    "! Leaves a message of the caller in SY-MSG* and returns it
+    METHODS caller_message
+      RETURNING VALUE(result) TYPE symsg.
+    "! The message SY-MSG* hold right now
+    METHODS sy_message
+      RETURNING VALUE(result) TYPE symsg.
     METHODS add_warning
       IMPORTING !text TYPE symsgv
       RAISING   zcx_cloud_logger_error.
@@ -91,6 +97,12 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS given_blank_msgty_then_warning  FOR TESTING RAISING cx_static_check.
     METHODS given_t100_exception_then_key   FOR TESTING RAISING cx_static_check.
     METHODS given_dyn_exception_then_vars   FOR TESTING RAISING cx_static_check.
+    METHODS given_zero_variable_then_kept   FOR TESTING RAISING cx_static_check.
+
+    " SY-MSG* of the caller, on the real system fields
+    METHODS when_message_added_sy_kept      FOR TESTING RAISING cx_static_check.
+    METHODS when_ret2_added_sy_kept         FOR TESTING RAISING cx_static_check.
+    METHODS when_exception_added_sy_kept    FOR TESTING RAISING cx_static_check.
     METHODS given_plain_exception_no_key    FOR TESTING RAISING cx_static_check.
     METHODS given_free_text_then_rap_wrap   FOR TESTING RAISING cx_static_check.
     METHODS given_abort_then_contains_err   FOR TESTING RAISING cx_static_check.
@@ -622,6 +634,78 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
                                         msg = `Every filled variable must be kept` ).
     cl_abap_unit_assert=>assert_initial( act = messages[ 1 ]-symsg-msgv3
                                          msg = `Unused variables must stay empty` ).
+  ENDMETHOD.
+
+  METHOD given_zero_variable_then_kept.
+    " A numeric zero is initial as a value, but as a message variable it is '0'
+    DATA(message) = zcx_cloud_logger_message=>new_message( class    = 'CL'
+                                                           number   = '000'
+                                                           severity = if_abap_behv_message=>severity-error
+                                                           v1       = 0
+                                                           v2       = 7 ).
+    DATA(failure) = CAST cx_root( message ).
+
+    cut->log_exception_add( failure ).
+
+    DATA(messages) = cut->get_messages( ).
+
+    cl_abap_unit_assert=>assert_equals( act = messages[ 1 ]-symsg-msgv1
+                                        exp = '0'
+                                        msg = `A zero must reach the message like any other number` ).
+    cl_abap_unit_assert=>assert_equals( act = messages[ 1 ]-symsg-msgv2
+                                        exp = '7'
+                                        msg = `The variable after a zero must keep its place` ).
+  ENDMETHOD.
+
+  METHOD caller_message.
+    MESSAGE ID 'Z_CLOUD_LOGGER' TYPE 'S' NUMBER '002'
+            WITH 'of the caller' INTO DATA(unused) ##NEEDED.
+
+    result = sy_message( ).
+  ENDMETHOD.
+
+  METHOD sy_message.
+    result = NEW zcl_cloud_logger_system( )->zif_cloud_logger_system~current_message( ).
+  ENDMETHOD.
+
+  METHOD when_message_added_sy_kept.
+    " MESSAGE ... INTO, log something else, RAISE ... USING MESSAGE: the last
+    " step needs SY-MSG* as the first one left them
+    DATA(of_caller) = caller_message( ).
+
+    cut->log_message_add( VALUE #( msgty = 'W'
+                                   msgid = 'Z_CLOUD_LOGGER'
+                                   msgno = '003'
+                                   msgv1 = 'logged' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = sy_message( )
+                                        exp = of_caller
+                                        msg = `Logging a message must not change SY-MSG* of the caller` ).
+  ENDMETHOD.
+
+  METHOD when_ret2_added_sy_kept.
+    DATA(of_caller) = caller_message( ).
+
+    cut->log_bapiret2_structure_add( VALUE #( type       = 'W'
+                                              id         = 'Z_CLOUD_LOGGER'
+                                              number     = '003'
+                                              message_v1 = 'logged' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = sy_message( )
+                                        exp = of_caller
+                                        msg = `Logging a BAPIRET2 row must not change SY-MSG* of the caller` ).
+  ENDMETHOD.
+
+  METHOD when_exception_added_sy_kept.
+    DATA(failure)   = NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
+                                                  log_object = test_object ).
+    DATA(of_caller) = caller_message( ).
+
+    cut->log_exception_add( failure ).
+
+    cl_abap_unit_assert=>assert_equals( act = sy_message( )
+                                        exp = of_caller
+                                        msg = `Logging an exception must not change SY-MSG* of the caller` ).
   ENDMETHOD.
 
   METHOD given_plain_exception_no_key.
@@ -1664,6 +1748,8 @@ CLASS ltd_fixed_system DEFINITION FINAL FOR TESTING.
     DATA queued_stamps TYPE time_stamps READ-ONLY.
     "! How often date and time were read as one moment
     DATA moment_reads  TYPE i           READ-ONLY.
+    "! Messages the logger put back into SY-MSG*, in the order of the calls
+    DATA restored_messages TYPE STANDARD TABLE OF symsg WITH EMPTY KEY READ-ONLY.
 
     METHODS queue_stamps
       IMPORTING stamps TYPE time_stamps.
@@ -1718,6 +1804,10 @@ CLASS ltd_fixed_system IMPLEMENTATION.
 
   METHOD zif_cloud_logger_system~current_message.
     result = message.
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_system~restore_message.
+    INSERT message INTO TABLE restored_messages.
   ENDMETHOD.
 
 ENDCLASS.
@@ -1932,9 +2022,11 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
 
     METHODS given_fixed_env_then_stamped    FOR TESTING RAISING cx_static_check.
     METHODS given_2s_clock_then_timer_text    FOR TESTING RAISING cx_static_check.
+    METHODS given_timer_no_label_one_blank  FOR TESTING RAISING cx_static_check.
     METHODS given_midnight_clock_then_1_5   FOR TESTING RAISING cx_static_check.
     METHODS given_trail_then_fixed_stamp    FOR TESTING RAISING cx_static_check.
     METHODS given_sy_message_then_logged    FOR TESTING RAISING cx_static_check.
+    METHODS when_text_resolved_sy_restored  FOR TESTING RAISING cx_static_check.
     METHODS given_no_sy_message_ignored     FOR TESTING RAISING cx_static_check.
     METHODS given_sy_type_only_ignored      FOR TESTING RAISING cx_static_check.
     METHODS when_save_then_persisted_once   FOR TESTING RAISING cx_static_check.
@@ -1968,6 +2060,7 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_item_rejected_raises      FOR TESTING RAISING cx_static_check.
     METHODS given_row_rejected_rest_kept    FOR TESTING RAISING cx_static_check.
     METHODS given_data_fails_then_error     FOR TESTING RAISING cx_static_check.
+    METHODS given_data_rejected_no_json     FOR TESTING RAISING cx_static_check.
     METHODS given_new_log_fails_no_delete   FOR TESTING RAISING cx_static_check.
     METHODS given_reset_fails_log_kept      FOR TESTING RAISING cx_static_check.
     METHODS when_reset_then_delete_first    FOR TESTING RAISING cx_static_check.
@@ -1978,6 +2071,10 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS when_string_then_carrier_sent   FOR TESTING RAISING cx_static_check.
     METHODS when_message_then_mirrored      FOR TESTING RAISING cx_static_check.
     METHODS when_exception_then_sev_sent    FOR TESTING RAISING cx_static_check.
+    METHODS when_created_sy_restored        FOR TESTING RAISING cx_static_check.
+    METHODS when_log_opened_sy_restored     FOR TESTING RAISING cx_static_check.
+    METHODS when_text_mirrored_sy_restored  FOR TESTING RAISING cx_static_check.
+    METHODS when_exc_mirrored_sy_restored   FOR TESTING RAISING cx_static_check.
     METHODS given_mirror_fails_then_trail   FOR TESTING RAISING cx_static_check.
     METHODS when_reset_then_reopened        FOR TESTING RAISING cx_static_check.
     METHODS given_open_fails_then_raises    FOR TESTING RAISING cx_static_check.
@@ -2092,6 +2189,7 @@ CLASS ltc_logger_contract DEFINITION FINAL
     METHODS when_context_then_same          FOR TESTING RAISING cx_static_check.
     METHODS when_timer_misused_then_same    FOR TESTING RAISING cx_static_check.
     METHODS when_timer_used_then_same       FOR TESTING RAISING cx_static_check.
+    METHODS when_timer_unlabeled_then_same  FOR TESTING RAISING cx_static_check.
     METHODS when_data_then_same             FOR TESTING RAISING cx_static_check.
     METHODS when_long_text_then_same        FOR TESTING RAISING cx_static_check.
     METHODS when_searched_then_same         FOR TESTING RAISING cx_static_check.
@@ -2196,6 +2294,16 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                          msg = `start_timer and stop_timer must each read the injected clock once` ).
   ENDMETHOD.
 
+  METHOD given_timer_no_label_one_blank.
+    cut->start_timer( )->stop_timer( ).
+
+    DATA(messages) = cut->get_messages( ).
+
+    cl_abap_unit_assert=>assert_char_np( act = messages[ 1 ]-message
+                                         exp = `*  *`
+                                         msg = `A timer without label must not leave a gap where the label would be` ).
+  ENDMETHOD.
+
   METHOD given_midnight_clock_then_1_5.
     system->queue_stamps( VALUE #( ( ltd_fixed_system=>before_midnight )
                                    ( ltd_fixed_system=>after_midnight ) ) ).
@@ -2242,6 +2350,24 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = entry-type
                                         exp = 'E'
                                         msg = `Severity must be taken from the SY message type` ).
+  ENDMETHOD.
+
+  METHOD when_text_resolved_sy_restored.
+    " XCO renders a T100 text with a message statement of its own
+    DATA(of_caller) = VALUE symsg( msgty = 'S'
+                                   msgid = 'CL'
+                                   msgno = '001'
+                                   msgv1 = 'of the caller' ).
+    system->set_message( of_caller ).
+
+    cut->log_message_add( VALUE #( msgty = 'E'
+                                   msgid = 'CL'
+                                   msgno = '000'
+                                   msgv1 = 'logged' ) ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `Resolving the text must put SY-MSG* of the caller back` ).
   ENDMETHOD.
 
   METHOD given_no_sy_message_ignored.
@@ -2652,6 +2778,22 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         msg = `The failure entry must be an error` ).
   ENDMETHOD.
 
+  METHOD given_data_rejected_no_json.
+    " The data was serialized, the log did not take the entry: the error entry
+    " must say that, not blame the JSON
+    DATA(log) = NEW ltd_rejecting_log( ).
+    log->reject_item( 1 ).
+    DATA(logger) = logger_on( log ).
+
+    logger->log_data_add( `payload` ).
+
+    DATA(messages) = logger->get_messages( ).
+
+    cl_abap_unit_assert=>assert_char_np( act = messages[ 1 ]-message
+                                         exp = '*JSON*'
+                                         msg = `A rejected entry must not be reported as a serialization problem` ).
+  ENDMETHOD.
+
   METHOD given_new_log_fails_no_delete.
     " The attached logger names an object that does not exist, so a reset cannot
     " create the successor log
@@ -2766,6 +2908,66 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = persistence->mirrored_severity
                                         exp = 'W'
                                         msg = `The severity of the exception must reach the emergency log` ).
+  ENDMETHOD.
+
+  METHOD when_created_sy_restored.
+    " MESSAGE ... INTO, then get_instance( )->log_syst_add( ) in one statement:
+    " creating the Application Log must not cost the caller the message
+    DATA(of_caller) = VALUE symsg( msgty = 'S'
+                                   msgid = 'CL'
+                                   msgno = '001'
+                                   msgv1 = 'before the logger exists' ).
+    system->set_message( of_caller ).
+
+    create_logger( ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `Creating a logger must put SY-MSG* of the caller back` ).
+  ENDMETHOD.
+
+  METHOD when_log_opened_sy_restored.
+    DATA(of_caller) = VALUE symsg( msgty = 'S'
+                                   msgid = 'CL'
+                                   msgno = '001'
+                                   msgv1 = 'before the logger exists' ).
+    system->set_message( of_caller ).
+
+    emergency_logger( ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `Opening the emergency log must put SY-MSG* back` ).
+  ENDMETHOD.
+
+  METHOD when_text_mirrored_sy_restored.
+    DATA(logger)    = emergency_logger( ).
+    DATA(of_caller) = VALUE symsg( msgty = 'S'
+                                   msgid = 'CL'
+                                   msgno = '001'
+                                   msgv1 = 'before the text' ).
+    system->set_message( of_caller ).
+
+    logger->log_string_add( `mirrored text` ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `Mirroring a text must put SY-MSG* of the caller back` ).
+  ENDMETHOD.
+
+  METHOD when_exc_mirrored_sy_restored.
+    DATA(logger)    = emergency_logger( ).
+    DATA(of_caller) = VALUE symsg( msgty = 'S'
+                                   msgid = 'CL'
+                                   msgno = '001'
+                                   msgv1 = 'before the exception' ).
+    system->set_message( of_caller ).
+
+    logger->log_exception_add( NEW cx_sy_zerodivide( ) ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `Mirroring an exception must put SY-MSG* of the caller back` ).
   ENDMETHOD.
 
   METHOD given_mirror_fails_then_trail.
@@ -3323,6 +3525,15 @@ CLASS ltc_logger_contract IMPLEMENTATION.
     ENDLOOP.
 
     assert_same_with( 2 ).
+  ENDMETHOD.
+
+  METHOD when_timer_unlabeled_then_same.
+    LOOP AT both INTO DATA(logger).
+      logger->start_timer( ).
+      logger->stop_timer( ).
+    ENDLOOP.
+
+    assert_same_with( 1 ).
   ENDMETHOD.
 
   METHOD when_data_then_same.

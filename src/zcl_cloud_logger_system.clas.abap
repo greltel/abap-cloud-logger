@@ -8,6 +8,10 @@ CLASS zcl_cloud_logger_system DEFINITION
   PUBLIC SECTION.
     INTERFACES zif_cloud_logger_system.
 
+  PRIVATE SECTION.
+    "! The types a message statement accepts
+    CONSTANTS message_types TYPE string VALUE `AEISWX`.
+
 ENDCLASS.
 
 
@@ -48,6 +52,22 @@ CLASS zcl_cloud_logger_system IMPLEMENTATION.
                       msgv2 = sy-msgv2
                       msgv3 = sy-msgv3
                       msgv4 = sy-msgv4 ).
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_system~restore_message.
+    " The message fields cannot be assigned. A message statement with the same
+    " values puts them back; INTO keeps it from being sent anywhere. Without
+    " message class there is nothing to put back, and a type the statement
+    " does not know would end in a runtime error.
+    DATA(held_now) = zif_cloud_logger_system~current_message( ).
+
+    IF message-msgid IS INITIAL OR message-msgty NA message_types OR held_now = message.
+      RETURN.
+    ENDIF.
+
+    MESSAGE ID message-msgid TYPE message-msgty NUMBER message-msgno
+            WITH message-msgv1 message-msgv2 message-msgv3 message-msgv4
+            INTO DATA(unused) ##NEEDED.
   ENDMETHOD.
 
 ENDCLASS.

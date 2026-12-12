@@ -35,4 +35,11 @@ INTERFACE zif_cloud_logger_system
   METHODS current_message
     RETURNING VALUE(result) TYPE symsg.
 
+  "! Puts a message back into SY-MSG*, after a call into an API that left its
+  "! own message there. A message without message class, or with a type the
+  "! message statement does not know, cannot be put back and is left out.
+  "! @parameter message | Message as {@link zif_cloud_logger_system.METH:current_message} returned it
+  METHODS restore_message
+    IMPORTING !message TYPE symsg.
+
 ENDINTERFACE.

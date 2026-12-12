@@ -14,6 +14,8 @@ runtime as `zif_cloud_logger=>c_version`.
   version, like every other object of the repository. It was written before the repository
   was set to ABAP for Cloud Development, so abapGit showed the object as modified right
   after a pull.
+- README: an emergency log has no expiry of its own (31.12.9999 on S/4HANA 2025 FPS01); the
+  sentence "until they expire" was wrong.
 
 ### Fixed
 - A logger attached with `load( )` handed the expiry date of the loaded log to every log
@@ -31,6 +33,24 @@ runtime as `zif_cloud_logger=>c_version`.
   the T100 path, and the entry read `E::000 ...`. As for a BAPIRET2 row since 2.3.0, the
   filled variables are logged as free text, separated by one blank, and a message without
   variables is ignored. `zcl_cloud_logger_fake` behaves the same.
+- `log_data_add( )`: when the Application Log rejected the entry, the error entry read
+  "Error serializing data to JSON" although the data had been serialized. It carries the
+  text of the rejection now; the JSON text is left to real serialization problems.
+- `zcx_cloud_logger_message=>new_message( )` dropped a numeric zero: `v1 = 0` left the
+  placeholder empty. A placeholder is filled whenever its value has a text.
+- An emergency log that could not be opened at creation left the Application Log created
+  for the instance in Application Log memory. It is released before the error is raised.
+- `stop_timer( )` without label logged `Timer Result:  took ...` with two blanks. Logger
+  and fake.
+- A log call changed `SY-MSG*` of the caller. `log_message_add( )` and
+  `log_bapiret2_structure_add( )` left the logged message there; with an emergency log,
+  `log_string_add( )` and `log_exception_add( )` left messages of XCO and of the Application
+  Log (`BL 207`, `SXCO 035`). `MESSAGE ... INTO`, a log call and `RAISE EXCEPTION ... USING
+  MESSAGE` then raised the wrong message, and `log_syst_add( )` after another log call logged
+  the wrong one. Every method that writes an entry puts the message of the caller back
+  before it returns or raises (`zif_cloud_logger_system~restore_message`), and so does
+  the opening of the emergency log. `zcl_cloud_logger_fake` does the same. Found
+  and measured on S/4HANA 2025 FPS01.
 
 ## [2.4.1] - 2026-11-23
 

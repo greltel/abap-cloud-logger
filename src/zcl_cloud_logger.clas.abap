@@ -396,12 +396,25 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA(expiry) = default_expiry( ).
+    " Creating the log must not cost the caller the message in SY-MSG*:
+    " MESSAGE ... INTO, then get_instance( )->log_syst_add( ) is one statement
+    DATA(caller_message) = effective_system->current_message( ).
+    DATA(expiry)         = default_expiry( ).
 
     log_handle       = create_log( expiry ).
     effective_expiry = expiry.
 
-    open_emergency_log( ).
+    TRY.
+        open_emergency_log( ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(emergency_error).
+        " No instance comes out of this constructor: the log created for it must
+        " not stay behind in Application Log memory
+        release_from_memory( log_handle ).
+        RAISE EXCEPTION emergency_error.
+    ENDTRY.
+
+    effective_system->restore_message( caller_message ).
   ENDMETHOD.
 
   METHOD load.
@@ -483,6 +496,12 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
 
     DATA(persisted_text) = apply_context( string ).
 
+    " The Application Log and XCO work with message statements of their own and
+    " leave those messages in SY-MSG*. The caller may still need the one that was
+    " there before (MESSAGE ... INTO, log, RAISE ... USING MESSAGE): it is put
+    " back on every way out. The same in the other methods that write an entry.
+    DATA(caller_message) = system->current_message( ).
+
     TRY.
         DATA(item) = cl_bali_free_text_setter=>create( severity = severity
                                                        text     = CONV #( persisted_text ) ).
@@ -501,10 +520,13 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                                                     msgty = severity ) ).
 
       CATCH cx_bali_runtime INTO DATA(error).
+        system->restore_message( caller_message ).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
                                                     previous   = error
                                                     log_object = object ).
     ENDTRY.
+
+    system->restore_message( caller_message ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_message_add.
@@ -521,6 +543,7 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                  msgty = zcl_cloud_logger_conversion=>normalized_severity(
                                              msgty    = symsg-msgty
                                              fallback = c_default_message_attributes-type ) ).
+    DATA(caller_message) = system->current_message( ).
 
     TRY.
         DATA(item) = cl_bali_message_setter=>create( severity   = message-msgty
@@ -540,10 +563,13 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
         mirror_message( message ).
 
       CATCH cx_bali_runtime INTO DATA(error).
+        system->restore_message( caller_message ).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
                                                     previous   = error
                                                     log_object = object ).
     ENDTRY.
+
+    system->restore_message( caller_message ).
   ENDMETHOD.
 
   METHOD log_variables_as_text.
@@ -571,6 +597,7 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
 
     DATA(entry_severity) = zcl_cloud_logger_conversion=>normalized_severity( msgty    = severity
                                                                              fallback = c_message_type-error ).
+    DATA(caller_message) = system->current_message( ).
 
     TRY.
         DATA(item) = cl_bali_exception_setter=>create( severity  = entry_severity
@@ -591,10 +618,13 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                           severity  = entry_severity ).
 
       CATCH cx_bali_runtime INTO DATA(error).
+        system->restore_message( caller_message ).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
                                                     previous   = error
                                                     log_object = object ).
     ENDTRY.
+
+    system->restore_message( caller_message ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_bapiret2_structure_add.
@@ -617,6 +647,8 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    DATA(caller_message) = system->current_message( ).
+
     TRY.
         DATA(item)  = cl_bali_message_setter=>create_from_bapiret2( row ).
         DATA(symsg) = VALUE symsg( msgid = row-id
@@ -637,10 +669,13 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
         mirror_message( symsg ).
 
       CATCH cx_bali_runtime INTO DATA(error).
+        system->restore_message( caller_message ).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
                                                     previous   = error
                                                     log_object = object ).
     ENDTRY.
+
+    system->restore_message( caller_message ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_bapiret2_table_add.
@@ -680,10 +715,17 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
         log_string_add( string = xco_cp_json=>data->from_abap( data )->to_string( )
                         msgty  = msgty ).
 
-      CATCH cx_root INTO DATA(error).
+      CATCH zcx_cloud_logger_error INTO DATA(not_logged).
         " Serialization and logging problems must not break the caller's chain;
         " they are logged as an error entry and, if even that fails, trailed.
-        safe_log_string( string      = |{ 'Error serializing data to JSON:'(008) } { error->get_text( ) }|
+        " Here the data was serialized and the log did not take the entry: the
+        " error entry says that, not "serialization"
+        safe_log_string( string      = not_logged->get_text( )
+                         msgty       = c_message_type-error
+                         caller_name = `log_data_add (fallback emit)` ).
+
+      CATCH cx_root INTO DATA(not_serialized).
+        safe_log_string( string      = |{ 'Error serializing data to JSON:'(008) } { not_serialized->get_text( ) }|
                          msgty       = c_message_type-error
                          caller_name = `log_data_add (fallback emit)` ).
     ENDTRY.
@@ -935,7 +977,10 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
 
     DATA(elapsed_seconds) = seconds_between( started_at = timer_start
                                              stopped_at = system->now( ) ).
-    DATA(timer_text)      = |{ 'Timer Result:'(003) } { text } { 'took'(004) } | &&
+    " Without label there is no gap where the label would be
+    DATA(label)           = COND string( WHEN text IS NOT INITIAL
+                                         THEN | { text }| ).
+    DATA(timer_text)      = |{ 'Timer Result:'(003) }{ label } { 'took'(004) } | &&
                             |{ elapsed_seconds DECIMALS = 3 } { 'seconds.'(005) }|.
 
     safe_log_string( string      = timer_text
@@ -1082,6 +1127,8 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    DATA(caller_message) = system->current_message( ).
+
     " Without external id the handle of the main log ties the two logs together
     TRY.
         persistence->open_emergency_log(
@@ -1091,8 +1138,10 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                   THEN ext_number
                                   ELSE log_handle->get_handle( ) ) ).
         emergency_log_open = abap_true.
+        system->restore_message( caller_message ).
 
       CATCH cx_root INTO DATA(error).
+        system->restore_message( caller_message ).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_emergency_log
                                                     previous   = error
                                                     log_object = object ).

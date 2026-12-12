@@ -119,7 +119,8 @@ What it costs and what it leaves behind:
   everywhere.
 * **Nothing is cleaned up.** `reset_appl_log( )` opens a new emergency log for the fresh main
   log; `reset_appl_log( abap_true )` and `free( )` delete neither the old nor the new one.
-  They stay on the database until they expire.
+  XCO gives them no expiry of their own: on S/4HANA 2025 FPS01 an emergency log carries the
+  expiry date 31.12.9999 and may be deleted before it. They stay until someone deletes them.
 * **Merged entries are not mirrored.** `merge_logs( )` copies entries that the other logger
   already mirrored itself, if it had an emergency log.
 
@@ -154,6 +155,10 @@ Initial structures and unbound exceptions are ignored, so chains do not need gua
 A message without message class (`log_message_add`, `log_syst_add`) is no T100 message: its
 filled variables are logged as free text, separated by one blank, and without variables it
 is ignored.
+
+The `log_*` methods leave a message in `SY-MSG*` as they found it. `MESSAGE ... INTO`, then
+logging, then `RAISE EXCEPTION ... USING MESSAGE` raises the message of the first statement,
+whatever was logged in between. Fields that held no message before cannot be emptied again.
 
 **Severities** are accepted in upper or lower case and stored in upper case. A blank or
 unknown severity becomes the default of the method: warning for text, messages and data,
