@@ -1,6 +1,6 @@
 # ABAP Cloud Logger
 
-[![Version](https://img.shields.io/badge/version-2.4.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.5.0-blue)](CHANGELOG.md)
 [![Tests](https://github.com/greltel/abap-cloud-logger/actions/workflows/ci.yml/badge.svg)](https://github.com/greltel/abap-cloud-logger/actions/workflows/ci.yml)
 [![ABAP Cloud](https://img.shields.io/badge/ABAP-Cloud%20Ready-green)](https://abaplint.app/stats/greltel/abap-cloud-logger/object_classifications)
 [![Code Statistics](https://img.shields.io/badge/CodeStatistics-abaplint-blue)](https://abaplint.app/stats/greltel/abap-cloud-logger)
@@ -71,8 +71,9 @@ returns the `if_bali_log` object). What it adds:
    Log object in the *Maintain Application Log Object* app (Fiori) or `SLG0` (on-premise).
    Every logger needs an object, also with `db_save = abap_false`: the Application Log
    accepts no log without one. In unit tests, `zcl_cloud_logger_fake` needs none.
-3. Run the ABAP Unit tests of `zcl_cloud_logger`, `zcl_cloud_logger_conversion`,
-   `zcl_cloud_logger_fake` and `zcl_cloud_logger_view_console`.
+3. Run the ABAP Unit tests of the package: `zcl_cloud_logger`,
+   `zcl_cloud_logger_conversion`, `zcl_cloud_logger_fake`, `zcl_cloud_logger_system` and
+   `zcl_cloud_logger_view_console`.
 
 ## Quick start
 
@@ -551,8 +552,8 @@ checklist.
 
 | Check | Result | Where |
 |---|---|---|
-| ABAP Unit | 225 tests, all green | ADT on S/4HANA 2023 FPS03 (ABAP 7.58); off-stack on every commit (224, one needs the real Application Log runtime) |
-| ATC, variant `ABAP_CLOUD_READINESS` | 0 findings | ADT on S/4HANA 2023 FPS03, 2026-09-16 |
+| ABAP Unit | 272 tests, all green | ADT on S/4HANA 2025 FPS01, 2026-12-12; off-stack on every commit (all 272, none skipped) |
+| ATC, variant `ABAP_CLOUD_READINESS` | 0 findings | ADT on S/4HANA 2025 FPS01, 2026-12-12 |
 | ATC, variant `S4HANA_READINESS_2023` | 0 findings | ADT on S/4HANA 2023 FPS03, 2026-09-16 |
 | abaplint, 178 rules, language version Cloud, API snapshot `steampunk-2305-api` | 0 findings | [GitHub Actions](https://github.com/greltel/abap-cloud-logger/actions/workflows/ci.yml) |
 
@@ -560,7 +561,8 @@ Verified on:
 
 | System | Status |
 |---|---|
-| SAP S/4HANA 2023 FPS03 on-premise, ABAP for Cloud Development | verified with every release |
+| SAP S/4HANA 2025 FPS01, ABAP for Cloud Development | verified with 2.5.0: ABAP Unit, ATC, and system checks of `SY-MSG*`, the emergency log and two sessions writing one log |
+| SAP S/4HANA 2023 FPS03 on-premise, ABAP for Cloud Development | verified up to 2.4.1 |
 | SAP BTP ABAP Environment | not yet verified — a pull and an ABAP Unit run on a BTP system would be a welcome contribution ([issue template](.github/ISSUE_TEMPLATE/bug_report.yml)) |
 | SAP S/4HANA Cloud Public Edition | not yet verified |
 

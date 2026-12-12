@@ -820,30 +820,6 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    "TO-BE IMPLEMENTED WITH BGPF
-*    IF async EQ abap_true.
-*
-*      TRY.
-*          DATA(lo_bg_op) = NEW zcl_cloud_logger_save_bg( iv_object      = object
-*                                                         iv_subobject   = subobject
-*                                                         iv_ext_number  = ext_number
-*                                                         iv_expiry_date = expiry_date
-*                                                         it_messages    = log_messages ).
-*
-*          DATA(lo_process) = cl_bgmc_process_factory=>get_default( )->create( ).
-*          lo_process->set_name( async_name ).
-*          lo_process->set_operation_tx_uncontrolled( lo_bg_op ).
-*          lo_process->save_for_execution( ).
-*
-*          RETURN.
-*
-*        CATCH cx_bgmc INTO DATA(lx_bgmc).
-*          RAISE EXCEPTION NEW zcx_cloud_logger_error( textid   = zcx_cloud_logger_error=>error_release
-*                                                      previous = lx_bgmc ).
-*      ENDTRY.
-*
-*    ENDIF.
-
     TRY.
         persistence->save_log( log                        = log_handle
                                use_2nd_db_connection      = use_2nd_db_connection
