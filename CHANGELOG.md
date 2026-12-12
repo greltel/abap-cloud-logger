@@ -7,7 +7,20 @@ runtime as `zif_cloud_logger=>c_version`.
 
 ## [Unreleased]
 
+### Added
+- `load( )` locks the loaded log for the session (`cl_bali_log_db` enqueue), until
+  `free( )`, until `reset_appl_log( )` replaces it, or until the session ends. Another
+  session that loads the same log gets the new textid `log_locked` (message 012), with the
+  holder in `previous`. New optional parameter `lock` (default `abap_true`);
+  `lock = abap_false` loads without the lock.
+
 ### Changed
+- `load( )` raises `log_locked` for a log that another session has loaded with `load( )`.
+  Before, both sessions loaded it; see Fixed.
+- Off-stack: the tests need open-abap-bal with `enqueue` and `dequeue` of
+  `cl_bali_log_db`, which the persistence adapter now calls.
+- README: an `expiry_date` in the past is accepted by the Application Log (S/4HANA 2025
+  FPS01) and is not refused by the logger.
 - Off-stack: `when_merge_then_items_copied` runs again, because open-abap-bal now implements
   `add_all_items_from_other_log`. No test is skipped off-stack any more.
 - The file of the sample Application Log object `Z_CLOUD_LOG_SAMPLE` states its ABAP language
@@ -51,6 +64,10 @@ runtime as `zif_cloud_logger=>c_version`.
   before it returns or raises (`zif_cloud_logger_system~restore_message`), and so does
   the opening of the emergency log. `zcl_cloud_logger_fake` does the same. Found
   and measured on S/4HANA 2025 FPS01.
+- Two sessions that loaded the same log with `load( )` both saved without an error, and
+  the later save replaced the entries of the earlier one: the Application Log numbers the
+  new items from the loaded state and does not check locks when it saves. Measured on
+  S/4HANA 2025 FPS01. `load( )` takes the lock now (see Added).
 
 ## [2.4.1] - 2026-11-23
 

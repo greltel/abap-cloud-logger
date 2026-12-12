@@ -39,6 +39,23 @@ INTERFACE zif_cloud_logger_persistence
               assign_to_current_appl_job TYPE abap_boolean DEFAULT abap_false
     RAISING   cx_bali_runtime.
 
+  "! Locks a persisted log for this session, so that no other session that asks
+  "! for the lock can write to it at the same time. The Application Log does not
+  "! check the lock when it saves: only writers that ask for it are protected.
+  "! @parameter log             | Application Log to lock
+  "! @raising   cx_bali_runtime | The log could not be locked, typically because
+  "!                              another session holds the lock
+  METHODS lock_log
+    IMPORTING log TYPE REF TO if_bali_log
+    RAISING   cx_bali_runtime.
+
+  "! Releases the lock of {@link zif_cloud_logger_persistence.METH:lock_log}.
+  "! @parameter log             | Application Log to unlock
+  "! @raising   cx_bali_runtime | The lock could not be released
+  METHODS unlock_log
+    IMPORTING log TYPE REF TO if_bali_log
+    RAISING   cx_bali_runtime.
+
   "! Deletes a previously saved log from the database.
   "! @parameter log             | Application Log to delete
   "! @raising   cx_bali_runtime | The log is unknown to the database or could not be deleted

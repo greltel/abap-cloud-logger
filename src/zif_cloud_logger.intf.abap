@@ -331,7 +331,8 @@ INTERFACE zif_cloud_logger
   "! reset, so check {@link zif_cloud_logger.METH:get_internal_errors} when the
   "! delete matters. With an emergency
   "! log, a new one is opened for the fresh log; what was mirrored before stays
-  "! on the database.
+  "! on the database. A logger from {@link zcl_cloud_logger.METH:load} releases
+  "! the lock of the loaded log; the fresh log needs none, no other session knows it.
   "! @parameter delete_from_db         | Also delete the persisted log, if it was saved
   "! @raising   zcx_cloud_logger_error | A fresh Application Log could not be created, or the instance was released
   METHODS reset_appl_log
@@ -371,8 +372,10 @@ INTERFACE zif_cloud_logger
   "! <em>instance_released</em>, queries return empty results. The next
   "! {@link zcl_cloud_logger.METH:get_instance} with the same key creates a
   "! new instance. Calling free( ) twice is harmless, also on a stale reference
-  "! after a new instance was created. Nothing is deleted from the database:
-  "! a saved log and the entries of an emergency log stay until they expire.
+  "! after a new instance was created. A logger from
+  "! {@link zcl_cloud_logger.METH:load} releases the lock of its log. Nothing is
+  "! deleted from the database: a saved log stays until it expires, an emergency
+  "! log until someone deletes it.
   METHODS free.
 
   "! Starts the stopwatch. Calling it again before {@link zif_cloud_logger.METH:stop_timer}

@@ -38,6 +38,14 @@ CLASS zcl_cloud_logger_persistence IMPLEMENTATION.
     cl_bali_log_db=>get_instance( )->delete_log( log ).
   ENDMETHOD.
 
+  METHOD zif_cloud_logger_persistence~lock_log.
+    cl_bali_log_db=>get_instance( )->enqueue( log ).
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~unlock_log.
+    cl_bali_log_db=>get_instance( )->dequeue( log ).
+  ENDMETHOD.
+
   METHOD zif_cloud_logger_persistence~load_log.
     result-log = cl_bali_log_db=>get_instance( )->load_log( handle ).
 

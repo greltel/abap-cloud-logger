@@ -1827,6 +1827,12 @@ CLASS ltd_persistence_spy DEFINITION FINAL FOR TESTING.
     DATA saved_to_appl_job    TYPE abap_boolean        READ-ONLY.
     DATA load_calls           TYPE i                   READ-ONLY.
     DATA loaded_handle        TYPE balloghndl          READ-ONLY.
+    DATA lock_calls           TYPE i                   READ-ONLY.
+    DATA locked_log           TYPE REF TO if_bali_log  READ-ONLY.
+    DATA unlock_calls         TYPE i                   READ-ONLY.
+    DATA unlocked_log         TYPE REF TO if_bali_log  READ-ONLY.
+    "! abap_true when unlock_log( ) received a log whose memory was released already
+    DATA unlocked_released    TYPE abap_boolean        READ-ONLY.
 
     TYPES messages TYPE STANDARD TABLE OF symsg WITH EMPTY KEY.
 
@@ -1842,6 +1848,9 @@ CLASS ltd_persistence_spy DEFINITION FINAL FOR TESTING.
     METHODS fail_next_load.
     METHODS fail_next_open.
     METHODS fail_next_mirror.
+    "! The next lock_log( ) fails, as when another session holds the lock
+    METHODS refuse_next_lock.
+    METHODS fail_next_unlock.
     "! What the next load_log( ) returns
     METHODS answer_load_with
       IMPORTING loaded TYPE zif_cloud_logger_persistence=>loaded_log.
@@ -1852,6 +1861,8 @@ CLASS ltd_persistence_spy DEFINITION FINAL FOR TESTING.
     DATA fail_load   TYPE abap_boolean.
     DATA fail_open   TYPE abap_boolean.
     DATA fail_mirror TYPE abap_boolean.
+    DATA refuse_lock TYPE abap_boolean.
+    DATA fail_unlock TYPE abap_boolean.
     DATA load_answer TYPE zif_cloud_logger_persistence=>loaded_log.
 ENDCLASS.
 
@@ -1934,6 +1945,33 @@ CLASS ltd_persistence_spy IMPLEMENTATION.
 
   METHOD fail_next_mirror.
     fail_mirror = abap_true.
+  ENDMETHOD.
+
+  METHOD refuse_next_lock.
+    refuse_lock = abap_true.
+  ENDMETHOD.
+
+  METHOD fail_next_unlock.
+    fail_unlock = abap_true.
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~lock_log.
+    lock_calls += 1.
+    locked_log = log.
+    IF refuse_lock = abap_true.
+      CLEAR refuse_lock.
+      RAISE EXCEPTION NEW ltd_bali_failure( ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~unlock_log.
+    unlock_calls += 1.
+    unlocked_log      = log.
+    unlocked_released = log->is_invalidated( ).
+    IF fail_unlock = abap_true.
+      CLEAR fail_unlock.
+      RAISE EXCEPTION NEW ltd_bali_failure( ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD zif_cloud_logger_persistence~load_log.
@@ -2108,6 +2146,20 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_active_key_log_released   FOR TESTING RAISING cx_static_check.
     METHODS given_neg_trim_then_no_read     FOR TESTING RAISING cx_static_check.
 
+    " lock of a loaded log
+    METHODS when_load_then_locked           FOR TESTING RAISING cx_static_check.
+    METHODS given_lock_off_then_unlocked    FOR TESTING RAISING cx_static_check.
+    METHODS given_lock_refused_then_raises  FOR TESTING RAISING cx_static_check.
+    METHODS given_lock_refused_log_freed    FOR TESTING RAISING cx_static_check.
+    METHODS given_active_key_then_no_lock   FOR TESTING RAISING cx_static_check.
+    METHODS when_loaded_freed_then_unlock   FOR TESTING RAISING cx_static_check.
+    METHODS when_freed_twice_unlock_once    FOR TESTING RAISING cx_static_check.
+    METHODS when_created_freed_no_unlock    FOR TESTING RAISING cx_static_check.
+    METHODS when_loaded_reset_then_unlock   FOR TESTING RAISING cx_static_check.
+    METHODS when_reset_deleted_then_unlock  FOR TESTING RAISING cx_static_check.
+    METHODS given_unlock_fails_free_quiet   FOR TESTING RAISING cx_static_check.
+    METHODS given_unlock_fails_reset_trail  FOR TESTING RAISING cx_static_check.
+
     " registry and expiry
     METHODS given_explicit_default_expiry   FOR TESTING RAISING cx_static_check.
     METHODS given_reset_then_expiry_synced  FOR TESTING RAISING cx_static_check.
@@ -2122,8 +2174,9 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
 
     "! Loads through the spy and remembers the logger for teardown
     METHODS load_through_spy
-      IMPORTING handle        TYPE balloghndl DEFAULT 'HANDLE_OF_SAVED_LOG'
-                trim_limit    TYPE i          DEFAULT zif_cloud_logger=>c_default_trim_limit
+      IMPORTING handle        TYPE balloghndl   DEFAULT 'HANDLE_OF_SAVED_LOG'
+                trim_limit    TYPE i            DEFAULT zif_cloud_logger=>c_default_trim_limit
+                !lock         TYPE abap_boolean DEFAULT abap_true
       RETURNING VALUE(result) TYPE REF TO zif_cloud_logger
       RAISING   zcx_cloud_logger_error.
 
@@ -2504,6 +2557,7 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
   METHOD load_through_spy.
     result = zcl_cloud_logger=>load_from( handle      = handle
                                           trim_limit  = trim_limit
+                                          lock        = lock
                                           persistence = persistence ).
     INSERT result INTO TABLE registered.
   ENDMETHOD.
@@ -3304,6 +3358,192 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                             exp = 0
                                             msg = `An invalid value must be rejected before the database is read` ).
     ENDTRY.
+  ENDMETHOD.
+
+  METHOD when_load_then_locked.
+    DATA(loaded) = persisted_log( ).
+    persistence->answer_load_with( loaded ).
+
+    load_through_spy( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls
+                                        exp = 1
+                                        msg = `A loaded log must be locked, so a second session cannot overwrite it` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->locked_log
+                                        exp = loaded-log
+                                        msg = `The lock must be taken on the log that was read` ).
+  ENDMETHOD.
+
+  METHOD given_lock_off_then_unlocked.
+    persistence->answer_load_with( persisted_log( ) ).
+
+    DATA(loaded_logger) = load_through_spy( lock = abap_false ).
+    loaded_logger->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls
+                                        exp = 0
+                                        msg = `lock = abap_false must load without a lock` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 0
+                                        msg = `A lock that was never taken must not be released` ).
+  ENDMETHOD.
+
+  METHOD given_lock_refused_then_raises.
+    persistence->answer_load_with( persisted_log( ) ).
+    persistence->refuse_next_lock( ).
+
+    TRY.
+        load_through_spy( handle = 'HANDLE_OF_SAVED_LOG' ).
+        cl_abap_unit_assert=>fail( `A log locked by another session must not be loaded for writing` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>log_locked
+                                            msg = `The refusal must be reported as log_locked` ).
+        cl_abap_unit_assert=>assert_bound( act = error->previous
+                                           msg = `The Application Log error naming the holder must be chained` ).
+        cl_abap_unit_assert=>assert_equals( act = error->log_handle
+                                            exp = 'HANDLE_OF_SAVED_LOG'
+                                            msg = `The error must name the handle that was asked for` ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD given_lock_refused_log_freed.
+    DATA(loaded) = persisted_log( ).
+    persistence->answer_load_with( loaded ).
+    persistence->refuse_next_lock( ).
+
+    TRY.
+        load_through_spy( ).
+      CATCH zcx_cloud_logger_error ##NO_HANDLER.
+        " expected: the log is locked elsewhere
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_equals( act = loaded-log->is_invalidated( )
+                                        exp = abap_true
+                                        msg = `The refused log must be released from Application Log memory` ).
+
+    " Nothing was registered: once the lock is free the same key loads
+    persistence->answer_load_with( persisted_log( ) ).
+    DATA(retried) = load_through_spy( ).
+
+    cl_abap_unit_assert=>assert_bound( act = retried
+                                       msg = `A refused load must leave no instance behind in the registry` ).
+  ENDMETHOD.
+
+  METHOD given_active_key_then_no_lock.
+    registered_logger( 'LOADED' ).
+    persistence->answer_load_with( persisted_log( ) ).
+
+    TRY.
+        load_through_spy( ).
+      CATCH zcx_cloud_logger_error ##NO_HANDLER.
+        " expected: already_active
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls
+                                        exp = 0
+                                        msg = `A log refused for its key must not be locked` ).
+  ENDMETHOD.
+
+  METHOD when_loaded_freed_then_unlock.
+    DATA(loaded) = persisted_log( ).
+    persistence->answer_load_with( loaded ).
+    DATA(loaded_logger) = load_through_spy( ).
+
+    loaded_logger->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 1
+                                        msg = `free( ) must release the lock of a loaded log` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlocked_log
+                                        exp = loaded-log
+                                        msg = `The lock of the loaded log must be released` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlocked_released
+                                        exp = abap_false
+                                        msg = `The lock must be released before the log leaves memory` ).
+  ENDMETHOD.
+
+  METHOD when_freed_twice_unlock_once.
+    persistence->answer_load_with( persisted_log( ) ).
+    DATA(loaded_logger) = load_through_spy( ).
+
+    loaded_logger->free( ).
+    loaded_logger->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 1
+                                        msg = `A second free( ) must not release the lock again` ).
+  ENDMETHOD.
+
+  METHOD when_created_freed_no_unlock.
+    cut->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 0
+                                        msg = `A logger that created its own log holds no lock` ).
+  ENDMETHOD.
+
+  METHOD when_loaded_reset_then_unlock.
+    DATA(loaded) = persisted_log( ).
+    persistence->answer_load_with( loaded ).
+    DATA(loaded_logger) = load_through_spy( ).
+
+    loaded_logger->reset_appl_log( ).
+    loaded_logger->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 1
+                                        msg = `The reset must release the lock once; the new log holds none` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlocked_log
+                                        exp = loaded-log
+                                        msg = `The lock of the replaced log must be released` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlocked_released
+                                        exp = abap_false
+                                        msg = `The lock must be released before the log leaves memory` ).
+  ENDMETHOD.
+
+  METHOD when_reset_deleted_then_unlock.
+    persistence->answer_load_with( persisted_log( ) ).
+    DATA(loaded_logger) = load_through_spy( ).
+
+    loaded_logger->reset_appl_log( abap_true ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->delete_calls
+                                        exp = 1
+                                        msg = `The loaded log must still be deleted under its lock` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 1
+                                        msg = `The lock of the deleted log must be released` ).
+  ENDMETHOD.
+
+  METHOD given_unlock_fails_free_quiet.
+    persistence->answer_load_with( persisted_log( ) ).
+    DATA(loaded_logger) = load_through_spy( ).
+    persistence->fail_next_unlock( ).
+
+    loaded_logger->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 1
+                                        msg = `free( ) must try to release the lock and not raise when it fails` ).
+  ENDMETHOD.
+
+  METHOD given_unlock_fails_reset_trail.
+    persistence->answer_load_with( persisted_log( ) ).
+    DATA(loaded_logger) = load_through_spy( ).
+    persistence->fail_next_unlock( ).
+
+    loaded_logger->reset_appl_log( ).
+
+    DATA(trail) = loaded_logger->get_internal_errors( ).
+
+    cl_abap_unit_assert=>assert_equals( act = lines( trail )
+                                        exp = 1
+                                        msg = `A lock that could not be released must be in the trail` ).
+    cl_abap_unit_assert=>assert_equals( act = loaded_logger->get_message_count( )
+                                        exp = 0
+                                        msg = `The reset must go on although the lock was not released` ).
   ENDMETHOD.
 
   METHOD given_explicit_default_expiry.
