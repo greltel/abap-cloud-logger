@@ -1667,11 +1667,12 @@ ENDCLASS.
 
 
 "! Round trips through the real Application Log: save, then load( ) by handle.
-"! They write to the Application Log tables (they commit nothing) and lock the
-"! loaded log, so they are declared DANGEROUS. They cover the production
-"! persistence adapter, which the spy of the isolated tests replaces.
+"! They cover the production persistence adapter, which the spy of the isolated
+"! tests replaces. They write to the Application Log tables but commit nothing:
+"! ABAP Unit rolls the writes back, so no log is left (checked in SLG1 on
+"! S/4HANA 2025 FPS01) and HARMLESS holds. They must never commit.
 CLASS ltc_database_round_trip DEFINITION FINAL
-  FOR TESTING RISK LEVEL DANGEROUS DURATION SHORT.
+  FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
 
   PRIVATE SECTION.
     CONSTANTS test_object    TYPE cl_bali_header_setter=>ty_object    VALUE 'Z_CLOUD_LOG_SAMPLE'.
