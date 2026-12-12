@@ -1,9 +1,7 @@
 {
   "global": {
     "files": "/src/**/*.*",
-    "exclude": [
-      "zcl_cloud_logger_save_bg"
-    ]
+    "exclude": []
   },
   "dependencies": [
     {
@@ -61,9 +59,7 @@
     "cloud_types": true,
     "colon_missing_space": true,
     "commented_code": {
-      "exclude": [
-        "zcl_cloud_logger.clas.abap"
-      ],
+      "exclude": [],
       "severity": "Error",
       "allowIncludeInFugr": true
     },

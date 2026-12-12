@@ -7,6 +7,18 @@ runtime as `zif_cloud_logger=>c_version`.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-12
+
+Bug fixes after a full audit of 2.4.1, each confirmed by a test and, where only the system
+could tell, by a check on the system. `load( )` takes a lock by default and has a new
+optional parameter `lock`; `zcx_cloud_logger_error` has a new textid `log_locked`. No other
+signature changed.
+
+Verified on S/4HANA 2025 FPS01: ABAP Unit green in ADT (272 tests), ATC variant
+`ABAP_CLOUD_READINESS` without findings, and system checks of `SY-MSG*` after every log
+call, of the emergency log, and of two sessions writing to one loaded log. Not run on
+S/4HANA 2023 FPS03 for this release.
+
 ### Added
 - `load( )` locks the loaded log for the session (`cl_bali_log_db` enqueue), until
   `free( )`, until `reset_appl_log( )` replaces it, or until the session ends. Another
@@ -82,6 +94,12 @@ runtime as `zif_cloud_logger=>c_version`.
   `log_contains_*( )` and `get_message_count( )`, and reached RAP as severity none. Loaded
   entries are normalized like every other entry: upper case, and a blank or unknown
   severity is read as information.
+
+### Removed
+- `zcl_cloud_logger_save_bg` and the commented-out background save in
+  `save_application_log( )`. The class was never called, was not part of the released
+  API, and swallowed every error of the save. abapGit shows it as an object to delete in
+  systems that pulled an earlier version. Asynchronous saving stays on the roadmap.
 
 ## [2.4.1] - 2026-11-23
 
