@@ -27,6 +27,12 @@ runtime as `zif_cloud_logger=>c_version`.
   version, like every other object of the repository. It was written before the repository
   was set to ABAP for Cloud Development, so abapGit showed the object as modified right
   after a pull.
+- Tests: the two tests that save a log and load it back through the real Application Log
+  moved to their own class `ltc_database_round_trip`, declared `RISK LEVEL DANGEROUS`,
+  because they write to the Application Log tables and lock the loaded log. They were
+  declared `HARMLESS`. Two other tests that wrote to the database run against the
+  persistence spy now or were dropped as duplicates. Where the client allows only
+  harmless tests, ABAP Unit skips the round trips.
 - README: an emergency log has no expiry of its own (31.12.9999 on S/4HANA 2025 FPS01); the
   sentence "until they expire" was wrong.
 
@@ -68,6 +74,14 @@ runtime as `zif_cloud_logger=>c_version`.
   the later save replaced the entries of the earlier one: the Application Log numbers the
   new items from the loaded state and does not check locks when it saves. Measured on
   S/4HANA 2025 FPS01. `load( )` takes the lock now (see Added).
+- `zcx_cloud_logger_message=>new_message_from_symsg( )` turned a lower-case message type
+  into severity none: `msgty = 'e'` reached RAP as a message without severity. The type is
+  compared in upper case now; a blank or unknown type still gives severity none.
+- `load( )` took the severity of each persisted item as it was stored. An item that another
+  program wrote with a lower-case, blank or unknown severity was missed by
+  `log_contains_*( )` and `get_message_count( )`, and reached RAP as severity none. Loaded
+  entries are normalized like every other entry: upper case, and a blank or unknown
+  severity is read as information.
 
 ## [2.4.1] - 2026-11-23
 

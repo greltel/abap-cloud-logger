@@ -98,6 +98,7 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS given_t100_exception_then_key   FOR TESTING RAISING cx_static_check.
     METHODS given_dyn_exception_then_vars   FOR TESTING RAISING cx_static_check.
     METHODS given_zero_variable_then_kept   FOR TESTING RAISING cx_static_check.
+    METHODS given_lower_type_rap_error      FOR TESTING RAISING cx_static_check.
 
     " SY-MSG* of the caller, on the real system fields
     METHODS when_message_added_sy_kept      FOR TESTING RAISING cx_static_check.
@@ -109,8 +110,6 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS when_display_unbound_no_dump    FOR TESTING RAISING cx_static_check.
     METHODS given_error_then_object_known   FOR TESTING RAISING cx_static_check.
     METHODS given_msgno_000_then_t100_kept   FOR TESTING RAISING cx_static_check.
-    METHODS given_saved_then_load_same  FOR TESTING RAISING cx_static_check.
-    METHODS given_active_when_load_raises    FOR TESTING RAISING cx_static_check.
     METHODS given_bad_handle_load_raises FOR TESTING RAISING cx_static_check.
     METHODS given_min_sev_e_then_keeps_2    FOR TESTING RAISING cx_static_check.
     METHODS when_log_data_then_json_entry   FOR TESTING RAISING cx_static_check.
@@ -137,7 +136,6 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS when_merge_then_returns_self    FOR TESTING RAISING cx_static_check.
 
     " saving, reset, trail
-    METHODS when_save_then_returns_self     FOR TESTING RAISING cx_static_check.
     METHODS given_no_db_save_then_trail     FOR TESTING RAISING cx_static_check.
     METHODS given_50_saves_then_log_clean   FOR TESTING RAISING cx_static_check.
     METHODS given_trim_5_then_trail_5       FOR TESTING RAISING cx_static_check.
@@ -194,7 +192,6 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS given_context_then_item_prefix  FOR TESTING RAISING cx_static_check.
     METHODS given_long_text_then_item_200   FOR TESTING RAISING cx_static_check.
     METHODS when_merge_then_items_copied    FOR TESTING RAISING cx_static_check.
-    METHODS given_empty_saved_then_load_ok  FOR TESTING RAISING cx_static_check.
 
     " messages without message class
     METHODS given_no_class_vars_then_text   FOR TESTING RAISING cx_static_check.
@@ -636,6 +633,20 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
                                          msg = `Unused variables must stay empty` ).
   ENDMETHOD.
 
+  METHOD given_lower_type_rap_error.
+    DATA(lower_error) = zcx_cloud_logger_message=>new_message_from_symsg(
+                            VALUE #( msgty = 'e' msgid = 'Z_CLOUD_LOGGER' msgno = '002' ) ).
+    DATA(lower_warning) = zcx_cloud_logger_message=>new_message_from_symsg(
+                              VALUE #( msgty = 'w' msgid = 'Z_CLOUD_LOGGER' msgno = '002' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = lower_error->m_severity
+                                        exp = if_abap_behv_message=>severity-error
+                                        msg = `A lower-case e must stay an error, not become severity none` ).
+    cl_abap_unit_assert=>assert_equals( act = lower_warning->m_severity
+                                        exp = if_abap_behv_message=>severity-warning
+                                        msg = `A lower-case w must stay a warning` ).
+  ENDMETHOD.
+
   METHOD given_zero_variable_then_kept.
     " A numeric zero is initial as a value, but as a message variable it is '0'
     DATA(message) = zcx_cloud_logger_message=>new_message( class    = 'CL'
@@ -808,47 +819,6 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = rap_t100->t100key-msgid
                                         exp = 'CL'
                                         msg = `Message 000 must keep its class in the RAP conversion` ).
-  ENDMETHOD.
-
-  METHOD given_saved_then_load_same.
-    " Needs the real Application Log runtime (get_header, item getters)
-    cut->log_string_add( string = `persisted before load`
-                         msgty  = 'E' ).
-    cut->save_application_log( ).
-    DATA(handle) = cut->get_handle( ).
-    cut->free( ).
-
-    cut = zcl_cloud_logger=>load( handle ).
-    cut->log_string_add( `appended after load` ).
-
-    cl_abap_unit_assert=>assert_equals( act = cut->get_handle( )
-                                        exp = handle
-                                        msg = `The loaded logger must write to the same Application Log` ).
-    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
-                                        exp = 2
-                                        msg = `Persisted items plus new entries must both be visible` ).
-    cl_abap_unit_assert=>assert_equals( act = cut->log_contains_error( )
-                                        exp = abap_true
-                                        msg = `Queries must see the persisted history` ).
-    cl_abap_unit_assert=>assert_equals( act = zcl_cloud_logger=>get_instance( object    = test_object
-                                                                              subobject = test_subobject )
-                                        exp = cut
-                                        msg = `The loaded instance must be registered under the log's key` ).
-  ENDMETHOD.
-
-  METHOD given_active_when_load_raises.
-    " Needs the real Application Log runtime
-    cut->save_application_log( ).
-
-    TRY.
-        zcl_cloud_logger=>load( cut->get_handle( ) ).
-        cl_abap_unit_assert=>fail( `Loading a log whose key is active must raise` ).
-
-      CATCH zcx_cloud_logger_error INTO DATA(error).
-        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
-                                            exp = zcx_cloud_logger_error=>already_active
-                                            msg = `The conflict must be reported as already_active` ).
-    ENDTRY.
   ENDMETHOD.
 
   METHOD given_bad_handle_load_raises.
@@ -1155,19 +1125,6 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
                                         exp = 1
                                         msg = `Unbound merge input must be ignored, the chain must continue` ).
-  ENDMETHOD.
-
-  METHOD when_save_then_returns_self.
-    " Writes through the real Application Log until the persistence seam of
-    " phase 2 makes this DB-free.
-    DATA(chained) = cut->log_string_add( `Message to save`
-                       )->save_application_log( ).
-
-    cl_abap_unit_assert=>assert_bound( act = chained
-                                       msg = `save_application_log must return the logger for chaining` ).
-    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
-                                        exp = 1
-                                        msg = `Saving must not alter the internal log` ).
   ENDMETHOD.
 
   METHOD given_no_db_save_then_trail.
@@ -1680,22 +1637,6 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
                                         msg = `merge_logs must copy the Application Log items` ).
   ENDMETHOD.
 
-  METHOD given_empty_saved_then_load_ok.
-    " Needs the real Application Log runtime: there, a log without items has no item table
-    cut->save_application_log( ).
-    DATA(handle) = cut->get_handle( ).
-    cut->free( ).
-
-    cut = zcl_cloud_logger=>load( handle ).
-
-    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
-                                        exp = 0
-                                        msg = `A log saved without entries must load empty` ).
-    cl_abap_unit_assert=>assert_equals( act = cut->get_handle( )
-                                        exp = handle
-                                        msg = `The loaded logger must be attached to the saved log` ).
-  ENDMETHOD.
-
   METHOD given_no_class_vars_then_text.
     cut->log_message_add( VALUE #( msgty = 'E'
                                    msgv1 = 'Order 4711'
@@ -1720,6 +1661,84 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
                                         exp = 0
                                         msg = `A message without class and without variables says nothing` ).
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+"! Round trips through the real Application Log: save, then load( ) by handle.
+"! They write to the Application Log tables (they commit nothing) and lock the
+"! loaded log, so they are declared DANGEROUS. They cover the production
+"! persistence adapter, which the spy of the isolated tests replaces.
+CLASS ltc_database_round_trip DEFINITION FINAL
+  FOR TESTING RISK LEVEL DANGEROUS DURATION SHORT.
+
+  PRIVATE SECTION.
+    CONSTANTS test_object    TYPE cl_bali_header_setter=>ty_object    VALUE 'Z_CLOUD_LOG_SAMPLE'.
+    CONSTANTS test_subobject TYPE cl_bali_header_setter=>ty_subobject VALUE 'SETUP'.
+
+    DATA cut TYPE REF TO zif_cloud_logger.
+
+    METHODS setup    RAISING cx_static_check.
+    METHODS teardown.
+
+    METHODS given_saved_then_load_same     FOR TESTING RAISING cx_static_check.
+    METHODS given_empty_saved_then_load_ok FOR TESTING RAISING cx_static_check.
+ENDCLASS.
+
+
+CLASS ltc_database_round_trip IMPLEMENTATION.
+
+  METHOD setup.
+    cut = zcl_cloud_logger=>get_instance( object    = test_object
+                                          subobject = test_subobject
+                                          db_save   = abap_true ).
+    cut->reset_appl_log( ).
+  ENDMETHOD.
+
+  METHOD teardown.
+    cut->free( ).
+    CLEAR cut.
+  ENDMETHOD.
+
+  METHOD given_saved_then_load_same.
+    cut->log_string_add( string = `persisted before load`
+                         msgty  = 'E' ).
+    cut->save_application_log( ).
+    DATA(handle) = cut->get_handle( ).
+    cut->free( ).
+
+    cut = zcl_cloud_logger=>load( handle ).
+    cut->log_string_add( `appended after load` ).
+
+    cl_abap_unit_assert=>assert_equals( act = cut->get_handle( )
+                                        exp = handle
+                                        msg = `The loaded logger must write to the same Application Log` ).
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
+                                        exp = 2
+                                        msg = `Persisted items plus new entries must both be visible` ).
+    cl_abap_unit_assert=>assert_equals( act = cut->log_contains_error( )
+                                        exp = abap_true
+                                        msg = `Queries must see the persisted history` ).
+    cl_abap_unit_assert=>assert_equals( act = zcl_cloud_logger=>get_instance( object    = test_object
+                                                                              subobject = test_subobject )
+                                        exp = cut
+                                        msg = `The loaded instance must be registered under the log's key` ).
+  ENDMETHOD.
+
+  METHOD given_empty_saved_then_load_ok.
+    cut->save_application_log( ).
+    DATA(handle) = cut->get_handle( ).
+    cut->free( ).
+
+    cut = zcl_cloud_logger=>load( handle ).
+
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
+                                        exp = 0
+                                        msg = `A log saved without entries must load empty` ).
+    cl_abap_unit_assert=>assert_equals( act = cut->get_handle( )
+                                        exp = handle
+                                        msg = `The loaded logger must be attached to the saved log` ).
   ENDMETHOD.
 
 ENDCLASS.
@@ -2068,6 +2087,7 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_no_sy_message_ignored     FOR TESTING RAISING cx_static_check.
     METHODS given_sy_type_only_ignored      FOR TESTING RAISING cx_static_check.
     METHODS when_save_then_persisted_once   FOR TESTING RAISING cx_static_check.
+    METHODS when_save_then_returns_self     FOR TESTING RAISING cx_static_check.
     METHODS when_save_then_flags_passed     FOR TESTING RAISING cx_static_check.
     METHODS given_no_db_save_no_persist     FOR TESTING RAISING cx_static_check.
     METHODS given_save_fails_then_raises    FOR TESTING RAISING cx_static_check.
@@ -2093,6 +2113,8 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     " entries
     METHODS given_entry_then_system_moment  FOR TESTING RAISING cx_static_check.
     METHODS given_loaded_then_counts_right  FOR TESTING RAISING cx_static_check.
+    METHODS given_loaded_lower_sev_counted  FOR TESTING RAISING cx_static_check.
+    METHODS given_loaded_blank_sev_info     FOR TESTING RAISING cx_static_check.
 
     " a rejecting Application Log
     METHODS given_item_rejected_raises      FOR TESTING RAISING cx_static_check.
@@ -2458,6 +2480,17 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         msg = `The logger's own Application Log must be handed to the persistence` ).
   ENDMETHOD.
 
+  METHOD when_save_then_returns_self.
+    DATA(chained) = cut->log_string_add( `Message to save` )->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = chained
+                                        exp = cut
+                                        msg = `save_application_log must return the logger for chaining` ).
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
+                                        exp = 1
+                                        msg = `Saving must not alter the internal log` ).
+  ENDMETHOD.
+
   METHOD when_save_then_flags_passed.
     cut->save_application_log( use_2nd_db_connection      = abap_true
                                assign_to_current_appl_job = abap_true ).
@@ -2755,6 +2788,48 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = lines( system->queued_stamps )
                                         exp = 1
                                         msg = `An entry must not consume the UTC clock of the timer` ).
+  ENDMETHOD.
+
+  METHOD given_loaded_lower_sev_counted.
+    " Another program wrote the log: the database hands back what it was given
+    DATA(loaded) = persisted_log( ).
+    loaded-entries = VALUE #( ( symsg   = VALUE #( msgty = 'e' )
+                                type    = 'e'
+                                message = `lower-case error` ) ).
+    persistence->answer_load_with( loaded ).
+
+    DATA(loaded_logger) = load_through_spy( ).
+
+    cl_abap_unit_assert=>assert_true( act = loaded_logger->log_contains_error( )
+                                      msg = `A persisted lower-case e must count as error` ).
+    cl_abap_unit_assert=>assert_equals( act = loaded_logger->get_message_count( 'E' )
+                                        exp = 1
+                                        msg = `The entry must be counted under E` ).
+    DATA(entries) = loaded_logger->get_messages( ).
+    cl_abap_unit_assert=>assert_equals( act = entries[ 1 ]-symsg-msgty
+                                        exp = 'E'
+                                        msg = `The message type must be upper case like every other entry` ).
+    DATA(rap_messages) = loaded_logger->get_messages_rap( ).
+    cl_abap_unit_assert=>assert_equals( act = rap_messages[ 1 ]->m_severity
+                                        exp = if_abap_behv_message=>severity-error
+                                        msg = `RAP must see an error` ).
+  ENDMETHOD.
+
+  METHOD given_loaded_blank_sev_info.
+    DATA(loaded) = persisted_log( ).
+    loaded-entries = VALUE #( ( symsg   = VALUE #( msgty = space )
+                                type    = space
+                                message = `without severity` )
+                              ( symsg   = VALUE #( msgty = '?' )
+                                type    = '?'
+                                message = `unknown severity` ) ).
+    persistence->answer_load_with( loaded ).
+
+    DATA(loaded_logger) = load_through_spy( ).
+
+    cl_abap_unit_assert=>assert_equals( act = loaded_logger->get_message_count( 'I' )
+                                        exp = 2
+                                        msg = `A blank or unknown persisted severity must be read as information` ).
   ENDMETHOD.
 
   METHOD given_loaded_then_counts_right.

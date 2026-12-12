@@ -56,7 +56,8 @@ CLASS zcx_cloud_logger_message DEFINITION
       RETURNING VALUE(result) TYPE REF TO if_abap_behv_message.
 
     "! Creates a RAP behavior message from a SYMSG structure. A, X and E map to
-    "! error, W to warning, S to success, I to information.
+    "! error, W to warning, S to success, I to information, in upper or lower
+    "! case; a blank or unknown type maps to severity none.
     "! @parameter message | Message type, class, number and variables
     "! @parameter result  | Message instance
     CLASS-METHODS new_message_from_symsg
@@ -126,7 +127,8 @@ CLASS zcx_cloud_logger_message IMPLEMENTATION.
     result = new_message(
         class    = message-msgid
         number   = message-msgno
-        severity = SWITCH #( message-msgty
+        " Upper case first: a lower-case type must not turn an error into severity none
+        severity = SWITCH #( to_upper( message-msgty )
                              WHEN zif_cloud_logger=>c_message_type-abandon
                                OR zif_cloud_logger=>c_message_type-terminate
                                OR zif_cloud_logger=>c_message_type-error

@@ -324,7 +324,8 @@ logger->save_application_log( ).                      " updates the same log
 The loaded logger is registered under the log's own object / subobject / external id, so a
 later `get_instance( )` with that key returns it. Persisted items become internal log
 entries with the item's severity, text and T100 key; their `item` reference and `context`
-stay initial. A log that was saved without entries loads as an empty logger. After
+stay initial. The severity is read like every other entry's: in upper case, and a blank or
+unknown severity becomes information. A log that was saved without entries loads as an empty logger. After
 `reset_appl_log( )` the new log keeps the expiry date of the loaded one, or gets the default
 retention from today when that is later. Loading a log
 that is still held by a live logger in the session — same handle or same key — raises

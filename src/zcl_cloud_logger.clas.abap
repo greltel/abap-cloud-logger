@@ -285,6 +285,12 @@ CLASS zcl_cloud_logger DEFINITION
     " Keeps the registry in step with the expiry of the log created by a reset
     METHODS update_registered_expiry.
 
+    " Entries read from the database were written by any program: their severity is
+    " brought to the form every other entry has (upper case; blank or unknown: I)
+    METHODS normalized_entries
+      IMPORTING entries       TYPE zif_cloud_logger=>log_messages
+      RETURNING VALUE(result) TYPE zif_cloud_logger=>log_messages.
+
     " Releases the lock taken by load( ); a failure goes to the internal error trail
     METHODS release_lock
       IMPORTING method_name TYPE string.
@@ -408,7 +414,7 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     IF loaded_log-log IS BOUND.
       " Attach: the persisted log is the log, its items are the history
       log_handle       = loaded_log-log.
-      log_messages     = loaded_log-entries.
+      log_messages     = normalized_entries( loaded_log-entries ).
       effective_expiry = loaded_log-expiry_date.
       count_entries( log_messages ).
       RETURN.
@@ -1253,6 +1259,17 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     IF log IS BOUND.
       log->release_memory( ).
     ENDIF.
+  ENDMETHOD.
+
+  METHOD normalized_entries.
+    result = entries.
+
+    LOOP AT result REFERENCE INTO DATA(entry).
+      entry->type = zcl_cloud_logger_conversion=>normalized_severity(
+                        msgty    = entry->type
+                        fallback = zif_cloud_logger=>c_message_type-information ).
+      entry->symsg-msgty = entry->type.
+    ENDLOOP.
   ENDMETHOD.
 
   METHOD release_lock.
