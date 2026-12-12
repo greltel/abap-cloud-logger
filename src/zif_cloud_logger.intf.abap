@@ -156,9 +156,11 @@ INTERFACE zif_cloud_logger
     RETURNING VALUE(self) TYPE REF TO zif_cloud_logger
     RAISING   zcx_cloud_logger_error.
 
-  "! Adds a T100 message given as SYMSG structure. An initial structure is ignored;
-  "! a blank or unknown severity becomes warning, a lower-case one is stored in
-  "! upper case.
+  "! Adds a T100 message given as SYMSG structure. A blank or unknown severity
+  "! becomes warning, a lower-case one is stored in upper case. A message
+  "! without message class is no T100 message: its filled variables are added
+  "! as free text, separated by one blank, and without variables it is ignored -
+  "! like an initial structure.
   "! @parameter symsg                  | Message type, class, number and variables
   "! @parameter self                   | This logger, for chaining
   "! @raising   zcx_cloud_logger_error | The Application Log rejected the entry, or the instance was released
@@ -168,7 +170,9 @@ INTERFACE zif_cloud_logger
     RAISING   zcx_cloud_logger_error.
 
   "! Adds the message currently held in the system fields SY-MSG*,
-  "! typically right after <em>MESSAGE ... INTO</em>. An empty SY message is ignored.
+  "! typically right after <em>MESSAGE ... INTO</em>. An empty SY message is
+  "! ignored; one without message class is treated like in
+  "! {@link zif_cloud_logger.METH:log_message_add}.
   "! @parameter self                   | This logger, for chaining
   "! @raising   zcx_cloud_logger_error | The Application Log rejected the entry, or the instance was released
   METHODS log_syst_add
@@ -392,8 +396,9 @@ INTERFACE zif_cloud_logger
   "! Sets a sticky context that is attached to every following entry until
   "! {@link zif_cloud_logger.METH:clear_context}, e.g. the document currently processed.
   "! Every entry of the internal log carries it, and the flat rendering shows it
-  "! for all of them. In the persisted Application Log only free text is
-  "! prefixed: T100 messages and exceptions are stored as they are.
+  "! for all of them. In the persisted Application Log, and in the emergency
+  "! log, only free text is prefixed: T100 messages and exceptions are stored
+  "! as they are.
   "! @parameter context | Context text, shown as <em>[context]</em> prefix
   "! @parameter self    | This logger, for chaining
   METHODS set_context

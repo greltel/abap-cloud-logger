@@ -59,14 +59,17 @@ INTERFACE zif_cloud_logger_persistence
               subobject   TYPE cl_bali_header_setter=>ty_subobject
               external_id TYPE cl_bali_header_setter=>ty_external_id.
 
-  "! Writes a T100 message to the emergency log opened before.
-  "! @parameter symsg | Message type, class, number and variables
+  "! Writes a T100 message to the emergency log opened before. That log knows
+  "! error, warning, information and success only: the logger hands abandon and
+  "! terminate over as error
+  "! ({@link zcl_cloud_logger_conversion.METH:emergency_severity}).
+  "! @parameter symsg | Message type (E, W, I or S), class, number and variables
   METHODS mirror_message
     IMPORTING symsg TYPE symsg.
 
   "! Writes an exception to the emergency log opened before.
   "! @parameter exception | Exception to write
-  "! @parameter severity  | Severity of the entry
+  "! @parameter severity  | Severity of the entry: E, W, I or S, like for a message
   METHODS mirror_exception
     IMPORTING !exception TYPE REF TO cx_root
               severity   TYPE symsgty.

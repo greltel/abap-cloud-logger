@@ -123,10 +123,11 @@ What it costs and what it leaves behind:
 * **Merged entries are not mirrored.** `merge_logs( )` copies entries that the other logger
   already mirrored itself, if it had an emergency log.
 
-Free text is mirrored as message `Z_CLOUD_LOGGER 001` so the severity survives; exceptions
-are mirrored with their severity (A and X as error — XCO has no higher one). XCO records an
-exception as five lines (text, class, source position), so counts in that log differ from
-`get_message_count( )`.
+Free text is mirrored as message `Z_CLOUD_LOGGER 001` so the severity survives, with the
+`[context] ` prefix it has in the main log. Abandon and terminate entries — text, messages
+and exceptions alike — are mirrored as error, because XCO has no higher severity; the main
+log keeps A and X. XCO records an exception as five lines (text, class, source position), so
+counts in that log differ from `get_message_count( )`.
 
 ### Add entries
 
@@ -150,6 +151,9 @@ logger->log_data_add( any_structure_or_table ).                          " seria
 ```
 
 Initial structures and unbound exceptions are ignored, so chains do not need guards.
+A message without message class (`log_message_add`, `log_syst_add`) is no T100 message: its
+filled variables are logged as free text, separated by one blank, and without variables it
+is ignored.
 
 **Severities** are accepted in upper or lower case and stored in upper case. A blank or
 unknown severity becomes the default of the method: warning for text, messages and data,
@@ -312,7 +316,9 @@ logger->save_application_log( ).                      " updates the same log
 The loaded logger is registered under the log's own object / subobject / external id, so a
 later `get_instance( )` with that key returns it. Persisted items become internal log
 entries with the item's severity, text and T100 key; their `item` reference and `context`
-stay initial. A log that was saved without entries loads as an empty logger. Loading a log
+stay initial. A log that was saved without entries loads as an empty logger. After
+`reset_appl_log( )` the new log keeps the expiry date of the loaded one, or gets the default
+retention from today when that is later. Loading a log
 that is still held by a live logger in the session — same handle or same key — raises
 `already_active` (`free( )` it first); an unknown handle raises `error_in_loading`; a
 negative `trim_limit` raises `invalid_trim_limit` before the database is read.

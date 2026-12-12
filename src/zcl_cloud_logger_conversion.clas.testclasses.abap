@@ -698,3 +698,85 @@ CLASS ltc_entries_reaching IMPLEMENTATION.
   ENDMETHOD.
 
 ENDCLASS.
+
+
+CLASS ltc_emergency_severity DEFINITION FINAL
+  FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+
+  PRIVATE SECTION.
+    METHODS given_abandon_then_error        FOR TESTING.
+    METHODS given_terminate_then_error      FOR TESTING.
+    METHODS given_warning_then_unchanged    FOR TESTING.
+
+ENDCLASS.
+
+
+CLASS ltc_emergency_severity IMPLEMENTATION.
+
+  METHOD given_abandon_then_error.
+    DATA(severity) = zcl_cloud_logger_conversion=>emergency_severity( 'A' ).
+
+    cl_abap_unit_assert=>assert_equals( act = severity
+                                        exp = 'E'
+                                        msg = `Abandon must be written to the emergency log as error` ).
+  ENDMETHOD.
+
+  METHOD given_terminate_then_error.
+    DATA(severity) = zcl_cloud_logger_conversion=>emergency_severity( 'X' ).
+
+    cl_abap_unit_assert=>assert_equals( act = severity
+                                        exp = 'E'
+                                        msg = `Terminate must be written to the emergency log as error` ).
+  ENDMETHOD.
+
+  METHOD given_warning_then_unchanged.
+    DATA(severity) = zcl_cloud_logger_conversion=>emergency_severity( 'W' ).
+
+    cl_abap_unit_assert=>assert_equals( act = severity
+                                        exp = 'W'
+                                        msg = `A severity the emergency log knows must stay as it is` ).
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+CLASS ltc_variables_as_text DEFINITION FINAL
+  FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+
+  PRIVATE SECTION.
+    METHODS given_two_vars_then_one_blank   FOR TESTING.
+    METHODS given_gap_then_no_double_blank  FOR TESTING.
+    METHODS given_no_vars_then_empty        FOR TESTING.
+
+ENDCLASS.
+
+
+CLASS ltc_variables_as_text IMPLEMENTATION.
+
+  METHOD given_two_vars_then_one_blank.
+    DATA(text) = zcl_cloud_logger_conversion=>variables_as_text( VALUE #( msgty = 'E'
+                                                                          msgv1 = 'Order 4711'
+                                                                          msgv2 = 'not found' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = text
+                                        exp = `Order 4711 not found`
+                                        msg = `The variables must be joined with one blank` ).
+  ENDMETHOD.
+
+  METHOD given_gap_then_no_double_blank.
+    DATA(text) = zcl_cloud_logger_conversion=>variables_as_text( VALUE #( msgv1 = 'first'
+                                                                          msgv4 = 'fourth' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = text
+                                        exp = `first fourth`
+                                        msg = `An empty variable in between must not leave a gap` ).
+  ENDMETHOD.
+
+  METHOD given_no_vars_then_empty.
+    DATA(text) = zcl_cloud_logger_conversion=>variables_as_text( VALUE #( msgty = 'E' ) ).
+
+    cl_abap_unit_assert=>assert_initial( act = text
+                                         msg = `A message without variables has nothing to say` ).
+  ENDMETHOD.
+
+ENDCLASS.

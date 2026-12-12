@@ -11,6 +11,23 @@ runtime as `zif_cloud_logger=>c_version`.
 - Off-stack: `when_merge_then_items_copied` runs again, because open-abap-bal now implements
   `add_all_items_from_other_log`. No test is skipped off-stack any more.
 
+### Fixed
+- A logger attached with `load( )` handed the expiry date of the loaded log to every log
+  that `reset_appl_log( )` created afterwards - also a date that had passed. A loaded logger
+  has no configured expiry date any more: the new log keeps the date of the loaded one, or
+  gets the default retention from today when that is later.
+- Emergency log: T100 messages and free text of severity abandon or terminate were handed
+  to XCO as they were, although XCO knows error, warning, information and success only;
+  exceptions were mapped to error already. All three kinds are mirrored as error now. The
+  main log keeps A and X.
+- Emergency log: free text was mirrored without the `[context] ` prefix that the main log
+  stores, so the log that is read when the main log is lost did not say which document a
+  line belonged to.
+- `log_message_add( )` and `log_syst_add( )` with a message that has no message class took
+  the T100 path, and the entry read `E::000 ...`. As for a BAPIRET2 row since 2.3.0, the
+  filled variables are logged as free text, separated by one blank, and a message without
+  variables is ignored. `zcl_cloud_logger_fake` behaves the same.
+
 ## [2.4.1] - 2026-11-23
 
 Four small corrections after a review of 2.4.0. No signature changed. Verified on S/4HANA

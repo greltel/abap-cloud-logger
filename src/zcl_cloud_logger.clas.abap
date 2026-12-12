@@ -91,7 +91,9 @@ CLASS zcl_cloud_logger DEFINITION
     "! entries (their <em>item</em> and <em>context</em> stay initial, date and
     "! time are UTC, as the Application Log stores them), further
     "! <em>log_*</em> calls append, <em>save_application_log( )</em> updates the
-    "! same log. A log that was saved without entries loads empty. The instance is
+    "! same log. A log that was saved without entries loads empty. After
+    "! <em>reset_appl_log( )</em> the new log keeps the expiry date of the loaded
+    "! one, or gets the default retention from today when that is later. The instance is
     "! registered under the log's own object / subobject / external id, so
     "! <em>get_instance( )</em> with that key returns it. Loaded loggers always
     "! persist (db_save) and never mirror to an emergency log. Reading needs the
@@ -195,7 +197,8 @@ CLASS zcl_cloud_logger DEFINITION
     METHODS ensure_active
       RAISING zcx_cloud_logger_error.
 
-    " Expiry of a log created now: the configured date, else today plus the default retention
+    " Expiry of a log created now: the configured date, else today plus the default
+    " retention - or the date of the log this instance holds, when that is later
     METHODS default_expiry
       RETURNING VALUE(result) TYPE d.
 
@@ -203,6 +206,13 @@ CLASS zcl_cloud_logger DEFINITION
     METHODS create_log
       IMPORTING expiry        TYPE d
       RETURNING VALUE(result) TYPE REF TO if_bali_log
+      RAISING   zcx_cloud_logger_error.
+
+    " A message without message class is no T100 message: the variables are all
+    " there is, and they are logged as free text. Without variables it says
+    " nothing and is ignored, which covers the initial structure too
+    METHODS log_variables_as_text
+      IMPORTING symsg TYPE symsg
       RAISING   zcx_cloud_logger_error.
 
     " Adds a prepared entry to the internal log, stamping context, user, date and time
@@ -243,7 +253,8 @@ CLASS zcl_cloud_logger DEFINITION
     " After a reset the emergency log is opened again; a failure is only trailed
     METHODS reopen_emergency_log.
 
-    " Best-effort mirrors to the emergency log; failures go to the internal error trail
+    " Best-effort mirrors to the emergency log; failures go to the internal error
+    " trail. Abandon and terminate are mirrored as error, the highest severity there
     METHODS mirror_message
       IMPORTING symsg TYPE symsg.
 
@@ -441,7 +452,6 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                          subobject   = loaded-subobject
                                          ext_number  = loaded-external_id
                                          db_save     = abap_true
-                                         expiry_date = loaded-expiry_date
                                          trim_limit  = trim_limit
                                          persistence = persistence
                                          loaded_log  = loaded ).
@@ -471,9 +481,11 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                          msgty    = msgty
                          fallback = c_default_message_attributes-type ).
 
+    DATA(persisted_text) = apply_context( string ).
+
     TRY.
         DATA(item) = cl_bali_free_text_setter=>create( severity = severity
-                                                       text     = CONV #( apply_context( string ) ) ).
+                                                       text     = CONV #( persisted_text ) ).
 
         log_handle->add_item( item ).
 
@@ -483,7 +495,9 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
 
         " Mirrored as the carrier message, not as free text: XCO's add_text has no
         " severity, and an emergency log where errors show as green is useless.
-        mirror_message( zcl_cloud_logger_conversion=>text_to_symsg( text  = string
+        " With the context, like the main item: the emergency log is read when
+        " the main log is gone, and must say which document a line belongs to.
+        mirror_message( zcl_cloud_logger_conversion=>text_to_symsg( text  = persisted_text
                                                                     msgty = severity ) ).
 
       CATCH cx_bali_runtime INTO DATA(error).
@@ -497,7 +511,8 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     self = me.
     ensure_active( ).
 
-    IF symsg IS INITIAL.
+    IF symsg-msgid IS INITIAL.
+      log_variables_as_text( symsg ).
       RETURN.
     ENDIF.
 
@@ -529,6 +544,15 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                                     previous   = error
                                                     log_object = object ).
     ENDTRY.
+  ENDMETHOD.
+
+  METHOD log_variables_as_text.
+    DATA(variables) = zcl_cloud_logger_conversion=>variables_as_text( symsg ).
+
+    IF variables IS NOT INITIAL.
+      log_string_add( string = variables
+                      msgty  = symsg-msgty ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_syst_add.
@@ -954,9 +978,20 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD default_expiry.
-    result = COND #( WHEN expiry_date IS NOT INITIAL
-                     THEN expiry_date
-                     ELSE system->system_date( ) + zif_cloud_logger=>c_default_expiry_days ).
+    IF expiry_date IS NOT INITIAL.
+      result = expiry_date.
+      RETURN.
+    ENDIF.
+
+    " Without a configured date the default retention counts from today. A
+    " loaded log brings the date it was created with: it stays when it is the
+    " later one, so a reset neither inherits a date of the past nor shortens a
+    " long retention
+    DATA(from_today) = CONV d( system->system_date( ) + zif_cloud_logger=>c_default_expiry_days ).
+
+    result = COND #( WHEN effective_expiry > from_today
+                     THEN effective_expiry
+                     ELSE from_today ).
   ENDMETHOD.
 
   METHOD create_log.
@@ -1081,8 +1116,11 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    DATA(mirrored) = VALUE symsg( BASE symsg
+                                  msgty = zcl_cloud_logger_conversion=>emergency_severity( symsg-msgty ) ).
+
     TRY.
-        persistence->mirror_message( symsg ).
+        persistence->mirror_message( mirrored ).
 
       CATCH cx_root INTO DATA(error).
         " The emergency log is best-effort and must never break the main flow;
@@ -1098,8 +1136,9 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     ENDIF.
 
     TRY.
-        persistence->mirror_exception( exception = exception
-                                       severity  = severity ).
+        persistence->mirror_exception(
+            exception = exception
+            severity  = zcl_cloud_logger_conversion=>emergency_severity( severity ) ).
 
       CATCH cx_root INTO DATA(error).
         record_internal_error( method_name = `mirror_to_emergency_log`
