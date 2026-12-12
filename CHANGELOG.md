@@ -10,6 +10,10 @@ runtime as `zif_cloud_logger=>c_version`.
 ### Changed
 - Off-stack: `when_merge_then_items_copied` runs again, because open-abap-bal now implements
   `add_all_items_from_other_log`. No test is skipped off-stack any more.
+- The file of the sample Application Log object `Z_CLOUD_LOG_SAMPLE` states its ABAP language
+  version, like every other object of the repository. It was written before the repository
+  was set to ABAP for Cloud Development, so abapGit showed the object as modified right
+  after a pull.
 
 ### Fixed
 - A logger attached with `load( )` handed the expiry date of the loaded log to every log
