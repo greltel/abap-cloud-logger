@@ -17,6 +17,7 @@ CLASS ltc_cloud_logger_fake DEFINITION FINAL
     METHODS given_error_then_queries_agree  FOR TESTING RAISING cx_static_check.
     METHODS when_rap_then_one_per_entry     FOR TESTING RAISING cx_static_check.
     METHODS given_no_bal_then_handle_empty  FOR TESTING RAISING cx_static_check.
+    METHODS when_message_added_sy_kept      FOR TESTING RAISING cx_static_check.
 
 ENDCLASS.
 
@@ -156,6 +157,24 @@ CLASS ltc_cloud_logger_fake IMPLEMENTATION.
                                          msg = `There is no Application Log behind the fake` ).
     cl_abap_unit_assert=>assert_not_bound( act = cut->get_log_handle( )
                                            msg = `There is no Application Log object behind the fake` ).
+  ENDMETHOD.
+
+  METHOD when_message_added_sy_kept.
+    " As with the real logger: code under test may raise with the message it
+    " set before it logged something else
+    DATA(system) = CAST zif_cloud_logger_system( NEW zcl_cloud_logger_system( ) ).
+    MESSAGE ID 'Z_CLOUD_LOGGER' TYPE 'S' NUMBER '002'
+            WITH 'of the caller' INTO DATA(unused) ##NEEDED.
+    DATA(of_caller) = system->current_message( ).
+
+    cut->log_message_add( VALUE #( msgty = 'W'
+                                   msgid = 'Z_CLOUD_LOGGER'
+                                   msgno = '003'
+                                   msgv1 = 'logged' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = system->current_message( )
+                                        exp = of_caller
+                                        msg = `The fake must not change SY-MSG* of the caller either` ).
   ENDMETHOD.
 
 ENDCLASS.

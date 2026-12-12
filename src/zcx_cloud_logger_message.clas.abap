@@ -34,7 +34,9 @@ CLASS zcx_cloud_logger_message DEFINITION
                 msgv3     TYPE symsgv OPTIONAL
                 msgv4     TYPE symsgv OPTIONAL.
 
-    "! Creates a RAP behavior message from a T100 key.
+    "! Creates a RAP behavior message from a T100 key. A placeholder is filled
+    "! when its value has a text: a numeric zero appears as 0, an empty text
+    "! or an omitted parameter leaves the placeholder empty.
     "! @parameter class    | Message class
     "! @parameter number   | Message number
     "! @parameter severity | RAP severity
@@ -89,13 +91,21 @@ CLASS zcx_cloud_logger_message IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD new_message.
+    " Rendered first: whether a placeholder is filled depends on the text of the
+    " value, not on the value - a numeric zero is initial, its text '0' is not
+    DATA(variables) = VALUE symsg( msgv1 = |{ v1 }|
+                                   msgv2 = |{ v2 }|
+                                   msgv3 = |{ v3 }|
+                                   msgv4 = |{ v4 }| ).
+
     result = NEW zcx_cloud_logger_message(
-        textid = VALUE #( msgid = class
-                          msgno = number
-                          attr1 = COND #( WHEN v1 IS NOT INITIAL THEN c_placeholder_attribute-v1 )
-                          attr2 = COND #( WHEN v2 IS NOT INITIAL THEN c_placeholder_attribute-v2 )
-                          attr3 = COND #( WHEN v3 IS NOT INITIAL THEN c_placeholder_attribute-v3 )
-                          attr4 = COND #( WHEN v4 IS NOT INITIAL THEN c_placeholder_attribute-v4 ) )
+        textid = VALUE #(
+            msgid = class
+            msgno = number
+            attr1 = COND #( WHEN variables-msgv1 IS NOT INITIAL THEN c_placeholder_attribute-v1 )
+            attr2 = COND #( WHEN variables-msgv2 IS NOT INITIAL THEN c_placeholder_attribute-v2 )
+            attr3 = COND #( WHEN variables-msgv3 IS NOT INITIAL THEN c_placeholder_attribute-v3 )
+            attr4 = COND #( WHEN variables-msgv4 IS NOT INITIAL THEN c_placeholder_attribute-v4 ) )
         msgty  = SWITCH #( severity
                            WHEN if_abap_behv_message=>severity-error
                              THEN zif_cloud_logger=>c_message_type-error
@@ -104,10 +114,10 @@ CLASS zcx_cloud_logger_message IMPLEMENTATION.
                            WHEN if_abap_behv_message=>severity-success
                              THEN zif_cloud_logger=>c_message_type-success
                            ELSE zif_cloud_logger=>c_message_type-information )
-        msgv1  = |{ v1 }|
-        msgv2  = |{ v2 }|
-        msgv3  = |{ v3 }|
-        msgv4  = |{ v4 }| ).
+        msgv1  = variables-msgv1
+        msgv2  = variables-msgv2
+        msgv3  = variables-msgv3
+        msgv4  = variables-msgv4 ).
 
     result->m_severity = severity.
   ENDMETHOD.

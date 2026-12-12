@@ -328,9 +328,13 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " No clock behind the fake: the measured block always took no time
+    " No clock behind the fake: the measured block always took no time.
+    " Without label there is no gap where the label would be, as in the real logger
+    DATA(label) = COND string( WHEN text IS NOT INITIAL
+                               THEN | { text }| ).
+
     add( symsg = VALUE #( msgty = zif_cloud_logger=>c_message_type-information )
-         text  = |Timer Result: { text } took 0.000 seconds.| ).
+         text  = |Timer Result:{ label } took 0.000 seconds.| ).
 
     CLEAR timer_running.
   ENDMETHOD.
@@ -374,6 +378,11 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD message_text.
+    " As in the real logger: XCO leaves the logged message in SY-MSG*, the
+    " message of the caller is put back
+    DATA(system)         = CAST zif_cloud_logger_system( NEW zcl_cloud_logger_system( ) ).
+    DATA(caller_message) = system->current_message( ).
+
     TRY.
         DATA(resolved) = xco_cp=>message( symsg )->get_text( ).
 
@@ -382,6 +391,8 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
         INSERT VALUE #( method     = `resolve_message_text`
                         error_text = error->get_text( ) ) INTO TABLE internal_errors.
     ENDTRY.
+
+    system->restore_message( caller_message ).
 
     result = zcl_cloud_logger_conversion=>text_or_fallback( symsg    = symsg
                                                             resolved = resolved
