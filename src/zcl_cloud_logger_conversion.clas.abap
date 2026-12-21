@@ -10,7 +10,7 @@ CLASS zcl_cloud_logger_conversion DEFINITION
 
   PUBLIC SECTION.
     "! Exceptions in the order they wrap each other, the outermost first.
-    TYPES exceptions TYPE STANDARD TABLE OF REF TO cx_root WITH EMPTY KEY.
+    TYPES exception_chain TYPE STANDARD TABLE OF REF TO cx_root WITH EMPTY KEY.
 
     "! How many previous exceptions of one exception are followed. No real chain
     "! is that long; the cap ends one that leads back into itself.
@@ -96,7 +96,7 @@ CLASS zcl_cloud_logger_conversion DEFINITION
     "! @parameter result    | Previous exceptions, the direct one first
     CLASS-METHODS previous_exceptions
       IMPORTING !exception    TYPE REF TO cx_root
-      RETURNING VALUE(result) TYPE exceptions.
+      RETURNING VALUE(result) TYPE exception_chain.
 
     "! Chooses the text of a T100 message: the resolved text, unless the message
     "! could not be resolved. The message runtime renders a message that does
