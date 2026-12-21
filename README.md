@@ -185,7 +185,9 @@ wrong. With `include_previous = abap_true` the exceptions it was raised with as 
 are logged as well, each as an entry of its own with the same severity: the exception you
 pass first, the original cause last, at most 20 previous exceptions. Without the parameter
 only the exception itself is logged, as before. If the Application Log rejects one exception
-of the chain, the entries written before it stay and the rejection is raised.
+of the chain, the entries written before it stay and the rejection is raised. An emergency
+log needs no parameter for this: XCO writes the previous exceptions of every exception it
+is given.
 
 **Text length:** the Application Log stores free text (`log_string_add`, `log_data_add`)
 up to 200 characters, and the `[context] ` prefix counts. Longer texts are cut in the

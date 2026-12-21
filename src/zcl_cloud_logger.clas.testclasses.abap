@@ -2382,7 +2382,7 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS when_string_then_carrier_sent   FOR TESTING RAISING cx_static_check.
     METHODS when_message_then_mirrored      FOR TESTING RAISING cx_static_check.
     METHODS when_exception_then_sev_sent    FOR TESTING RAISING cx_static_check.
-    METHODS when_chain_then_each_mirrored   FOR TESTING RAISING cx_static_check.
+    METHODS when_chain_then_mirrored_once   FOR TESTING RAISING cx_static_check.
     METHODS when_created_sy_restored        FOR TESTING RAISING cx_static_check.
     METHODS when_log_opened_sy_restored     FOR TESTING RAISING cx_static_check.
     METHODS when_text_mirrored_sy_restored  FOR TESTING RAISING cx_static_check.
@@ -3313,15 +3313,15 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         msg = `The severity of the exception must reach the emergency log` ).
   ENDMETHOD.
 
-  METHOD when_chain_then_each_mirrored.
+  METHOD when_chain_then_mirrored_once.
     DATA(logger) = emergency_logger( ).
 
     logger->log_exception_add( exception        = lth_exception_chain=>three_deep( )
                                include_previous = abap_true ).
 
     cl_abap_unit_assert=>assert_equals( act = persistence->mirrored_exceptions
-                                        exp = 3
-                                        msg = `Every exception of the chain must reach the emergency log` ).
+                                        exp = 1
+                                        msg = `XCO writes the previous exceptions itself: one mirror for the chain` ).
   ENDMETHOD.
 
   METHOD when_created_sy_restored.

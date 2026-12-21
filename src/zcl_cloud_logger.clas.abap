@@ -229,10 +229,12 @@ CLASS zcl_cloud_logger DEFINITION
       IMPORTING symsg TYPE symsg
       RAISING   zcx_cloud_logger_error.
 
-    " One exception as Application Log item, internal entry and emergency mirror
+    " One exception as Application Log item and internal entry, mirrored into
+    " the emergency log on request
     METHODS add_exception
       IMPORTING !exception TYPE REF TO cx_root
                 severity   TYPE symsgty
+                mirrored   TYPE abap_boolean
       RAISING   zcx_cloud_logger_error.
 
     " Adds a prepared entry to the internal log, stamping context, user, date and time
@@ -644,17 +646,21 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                                                              fallback = c_message_type-error ).
 
     add_exception( exception = exception
-                   severity  = entry_severity ).
+                   severity  = entry_severity
+                   mirrored  = abap_true ).
 
     IF include_previous = abap_false.
       RETURN.
     ENDIF.
 
     " The exception that was caught often only wraps the one that says what
-    " went wrong: every exception of the chain gets an entry of its own
+    " went wrong: every exception of the chain gets an entry of its own. The
+    " emergency log has them already: XCO writes the previous exceptions of
+    " the exception it is given (seen on S/4HANA 2025 FPS01).
     LOOP AT zcl_cloud_logger_conversion=>previous_exceptions( exception ) INTO DATA(cause).
       add_exception( exception = cause
-                     severity  = entry_severity ).
+                     severity  = entry_severity
+                     mirrored  = abap_false ).
     ENDLOOP.
   ENDMETHOD.
 
@@ -676,8 +682,10 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                item    = item
                                message = exception->get_text( ) ) ).
 
-        mirror_exception( exception = exception
-                          severity  = severity ).
+        IF mirrored = abap_true.
+          mirror_exception( exception = exception
+                            severity  = severity ).
+        ENDIF.
 
       CATCH cx_bali_runtime INTO DATA(error).
         system->restore_message( caller_message ).
