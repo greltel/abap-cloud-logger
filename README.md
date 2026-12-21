@@ -144,6 +144,8 @@ logger->log_syst_add( ).                                                 " takes
 
 logger->log_exception_add( exception ).                                  " default severity E
 logger->log_exception_add( exception = exception  severity = 'W' ).
+logger->log_exception_add( exception        = exception
+                           include_previous = abap_true ).               " and the exceptions it wraps
 
 logger->log_bapiret2_structure_add( bapiret2 ).
 logger->log_bapiret2_table_add( bapiret2_t   = bapiret2_table
@@ -177,6 +179,13 @@ variables in the internal log, so `search_message( )`, `get_messages_rap( )` and
 `get_messages_as_bapiret2( )` see the real message rather than free text. Attributes named
 in the key are formatted like a string template formats them (an integer is `42`, not a
 right-aligned field); an attribute that is not elementary yields an empty variable.
+
+**Exception chains.** An exception you catch often only wraps the one that says what went
+wrong. With `include_previous = abap_true` the exceptions it was raised with as `previous`
+are logged as well, each as an entry of its own with the same severity: the exception you
+pass first, the original cause last, at most 20 previous exceptions. Without the parameter
+only the exception itself is logged, as before. If the Application Log rejects one exception
+of the chain, the entries written before it stay and the rejection is raised.
 
 **Text length:** the Application Log stores free text (`log_string_add`, `log_data_add`)
 up to 200 characters, and the `[context] ` prefix counts. Longer texts are cut in the
@@ -248,6 +257,25 @@ exceptions without T100 key are wrapped in message `Z_CLOUD_LOGGER 001` (four 50
 placeholders, 200 characters in total; a blank that would end a placeholder opens the next
 one instead, so word breaks survive). The messages carry no key: you bind `%tky` and
 `%element` yourself.
+
+**Logging RAP messages.** The other direction, the messages an EML statement returns in
+`reported`, goes through `zcx_cloud_logger_message=>symsg_from_message( )`:
+
+```abap
+MODIFY ENTITIES OF zr_order
+  ENTITY order EXECUTE release FROM orders
+  FAILED DATA(failed)
+  REPORTED DATA(reported).
+
+LOOP AT reported-order INTO DATA(row).
+  logger->log_message_add( zcx_cloud_logger_message=>symsg_from_message( row-%msg ) ).
+ENDLOOP.
+```
+
+The message keeps its T100 key and its variables, and the RAP severity becomes the message
+type: error `E`, warning `W`, success `S`, information and none `I`. A message without
+message class is logged with its text in message `Z_CLOUD_LOGGER 001`; an unbound `%msg` is
+ignored. It is a plain `log_message_add( )`, so `zcl_cloud_logger_fake` takes it as well.
 
 **Where to log, where to save.** The logger is not aware of the LUW: entries survive a
 rollback, and an instance lives until `free( )`.
@@ -430,6 +458,7 @@ that keep hundreds of thousands of entries alive at once.
 | Context / timer | `set_context`, `clear_context`, `start_timer`, `stop_timer` |
 | Query | `log_is_empty`, `log_contains_messages`, `log_contains_error`, `log_contains_warning`, `get_message_count`, `search_message` |
 | Read | `get_messages`, `get_messages_flat`, `get_messages_as_bapiret2`, `get_messages_rap`, `get_handle`, `get_log_handle` |
+| RAP messages in | `zcx_cloud_logger_message=>symsg_from_message( )`, then `log_message_add` |
 | Persist / show | `save_application_log`, `display( viewer )` |
 | Diagnostics | `get_internal_errors`, `clear_internal_errors`, `zif_cloud_logger=>c_version` |
 | Testing | `zcl_cloud_logger_fake` — in-memory implementation of the interface for consumer tests |
@@ -523,7 +552,8 @@ for the two internal seams (`zif_cloud_logger_system`, `zif_cloud_logger_persist
   by the constructor; the tests inject fixed-clock and spy doubles, so the unit tests never
   touch the database or a real clock.
 * **One place for conversions.** Severity normalization, the split of free text into message
-  variables, the T100 key of an exception and the search comparison live in
+  variables, the T100 key of an exception or a RAP message, the chain of previous
+  exceptions, the flat and BAPIRET2 renderings and the search comparison live in
   `zcl_cloud_logger_conversion`, pure functions used by the logger and by the fake.
 * **Never bring the caller down.** Problems inside the logger (emergency mirror, text
   resolution, no-op save, delete during reset) are recorded in the internal error trail

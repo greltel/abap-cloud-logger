@@ -229,6 +229,12 @@ CLASS zcl_cloud_logger DEFINITION
       IMPORTING symsg TYPE symsg
       RAISING   zcx_cloud_logger_error.
 
+    " One exception as Application Log item, internal entry and emergency mirror
+    METHODS add_exception
+      IMPORTING !exception TYPE REF TO cx_root
+                severity   TYPE symsgty
+      RAISING   zcx_cloud_logger_error.
+
     " Adds a prepared entry to the internal log, stamping context, user, date and time
     METHODS record_entry
       IMPORTING entry TYPE zif_cloud_logger=>t_log_messages.
@@ -249,11 +255,6 @@ CLASS zcl_cloud_logger DEFINITION
       IMPORTING symsg         TYPE symsg
                 fallback      TYPE string OPTIONAL
       RETURNING VALUE(result) TYPE string.
-
-    " Renders one entry as "[context] TNNN(CLASS) - text" (or the plain text)
-    METHODS render_entry
-      IMPORTING entry         TYPE zif_cloud_logger=>t_log_messages
-      RETURNING VALUE(result) TYPE flat_message.
 
     " Prefixes the sticky context, if any
     METHODS apply_context
@@ -641,10 +642,27 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
 
     DATA(entry_severity) = zcl_cloud_logger_conversion=>normalized_severity( msgty    = severity
                                                                              fallback = c_message_type-error ).
+
+    add_exception( exception = exception
+                   severity  = entry_severity ).
+
+    IF include_previous = abap_false.
+      RETURN.
+    ENDIF.
+
+    " The exception that was caught often only wraps the one that says what
+    " went wrong: every exception of the chain gets an entry of its own
+    LOOP AT zcl_cloud_logger_conversion=>previous_exceptions( exception ) INTO DATA(cause).
+      add_exception( exception = cause
+                     severity  = entry_severity ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD add_exception.
     DATA(caller_message) = system->current_message( ).
 
     TRY.
-        DATA(item) = cl_bali_exception_setter=>create( severity  = entry_severity
+        DATA(item) = cl_bali_exception_setter=>create( severity  = severity
                                                        exception = exception ).
 
         log_handle->add_item( item ).
@@ -654,12 +672,12 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
         " exception itself.
         record_entry( VALUE #( symsg   = zcl_cloud_logger_conversion=>symsg_from_exception(
                                              exception = exception
-                                             severity  = entry_severity )
+                                             severity  = severity )
                                item    = item
                                message = exception->get_text( ) ) ).
 
         mirror_exception( exception = exception
-                          severity  = entry_severity ).
+                          severity  = severity ).
 
       CATCH cx_bali_runtime INTO DATA(error).
         system->restore_message( caller_message ).
@@ -905,19 +923,11 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
 
   METHOD zif_cloud_logger~get_messages_flat.
     result = VALUE #( FOR msg IN zif_cloud_logger~get_messages( min_severity )
-                      ( render_entry( msg ) ) ).
+                      ( zcl_cloud_logger_conversion=>entry_as_flat( msg ) ) ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~get_messages_as_bapiret2.
-    result = VALUE #( FOR msg IN zif_cloud_logger~get_messages( min_severity )
-                      ( id         = msg-symsg-msgid
-                        number     = msg-symsg-msgno
-                        type       = msg-symsg-msgty
-                        message_v1 = msg-symsg-msgv1
-                        message_v2 = msg-symsg-msgv2
-                        message_v3 = msg-symsg-msgv3
-                        message_v4 = msg-symsg-msgv4
-                        message    = msg-message ) ).
+    result = zcl_cloud_logger_conversion=>entries_as_bapiret2( zif_cloud_logger~get_messages( min_severity ) ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~get_messages_rap.
@@ -1128,17 +1138,6 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     result = zcl_cloud_logger_conversion=>text_or_fallback( symsg    = symsg
                                                             resolved = resolved
                                                             fallback = fallback ).
-  ENDMETHOD.
-
-  METHOD render_entry.
-    DATA(base) = COND string(
-      WHEN entry-symsg-msgid IS INITIAL
-      THEN entry-message
-      ELSE |{ entry-symsg-msgty }{ entry-symsg-msgno }({ entry-symsg-msgid }) - { entry-message }| ).
-
-    result = COND #( WHEN entry-context IS NOT INITIAL
-                     THEN |[{ entry-context }] { base }|
-                     ELSE base ).
   ENDMETHOD.
 
   METHOD apply_context.

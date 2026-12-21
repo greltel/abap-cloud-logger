@@ -40,6 +40,39 @@ CLASS lth_keyless_failure IMPLEMENTATION.
 ENDCLASS.
 
 
+"! Object with a T100 key that is no exception, like a RAP message of a behavior pool
+CLASS lth_t100_object DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    INTERFACES if_t100_message.
+
+    DATA order_id TYPE string READ-ONLY.
+
+    METHODS constructor
+      IMPORTING order_id TYPE string.
+
+ENDCLASS.
+
+
+CLASS lth_t100_object IMPLEMENTATION.
+
+  METHOD constructor.
+    me->order_id = order_id.
+    if_t100_message~t100key = VALUE #( msgid = 'Z_CLOUD_LOGGER'
+                                       msgno = '003'
+                                       attr1 = 'ORDER_ID' ).
+  ENDMETHOD.
+
+  METHOD if_message~get_text.
+    result = order_id.
+  ENDMETHOD.
+
+  METHOD if_message~get_longtext.
+    result = order_id.
+  ENDMETHOD.
+
+ENDCLASS.
+
+
 CLASS ltc_severity DEFINITION FINAL
   FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
 
@@ -335,6 +368,8 @@ CLASS ltc_exception_key DEFINITION FINAL
     METHODS given_unknown_attr_then_empty   FOR TESTING.
     METHODS given_dyn_message_then_vars     FOR TESTING.
     METHODS given_no_key_then_severity      FOR TESTING.
+    METHODS given_t100_object_then_key      FOR TESTING.
+    METHODS given_unbound_object_then_sev   FOR TESTING.
 
 ENDCLASS.
 
@@ -407,6 +442,27 @@ CLASS ltc_exception_key IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = symsg
                                         exp = VALUE symsg( msgty = 'E' )
                                         msg = `An exception without T100 key must carry the severity only` ).
+  ENDMETHOD.
+
+  METHOD given_t100_object_then_key.
+    DATA(symsg) = zcl_cloud_logger_conversion=>symsg_from_t100_object( object   = NEW lth_t100_object( `4711` )
+                                                                       severity = 'W' ).
+
+    cl_abap_unit_assert=>assert_equals( act = symsg
+                                        exp = VALUE symsg( msgty = 'W'
+                                                           msgid = 'Z_CLOUD_LOGGER'
+                                                           msgno = '003'
+                                                           msgv1 = '4711' )
+                                        msg = `Key and attribute must be read from any object with a T100 key` ).
+  ENDMETHOD.
+
+  METHOD given_unbound_object_then_sev.
+    DATA(symsg) = zcl_cloud_logger_conversion=>symsg_from_t100_object( object   = VALUE #( )
+                                                                       severity = 'E' ).
+
+    cl_abap_unit_assert=>assert_equals( act = symsg
+                                        exp = VALUE symsg( msgty = 'E' )
+                                        msg = `An unbound reference must carry the severity only` ).
   ENDMETHOD.
 
 ENDCLASS.
@@ -777,6 +833,182 @@ CLASS ltc_variables_as_text IMPLEMENTATION.
 
     cl_abap_unit_assert=>assert_initial( act = text
                                          msg = `A message without variables has nothing to say` ).
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+CLASS ltc_entry_as_flat DEFINITION FINAL
+  FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+
+  PRIVATE SECTION.
+    METHODS given_t100_then_key_shown       FOR TESTING.
+    METHODS given_free_text_then_text_only  FOR TESTING.
+    METHODS given_context_then_prefixed     FOR TESTING.
+    METHODS given_msgno_000_then_key_kept   FOR TESTING.
+
+ENDCLASS.
+
+
+CLASS ltc_entry_as_flat IMPLEMENTATION.
+
+  METHOD given_t100_then_key_shown.
+    DATA(line) = zcl_cloud_logger_conversion=>entry_as_flat(
+                     VALUE #( symsg   = VALUE #( msgty = 'E'
+                                                 msgid = 'ZMY'
+                                                 msgno = '042' )
+                              message = `Order not found` ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = line
+                                        exp = `E042(ZMY) - Order not found`
+                                        msg = `A T100 entry must show severity, number and class before its text` ).
+  ENDMETHOD.
+
+  METHOD given_free_text_then_text_only.
+    DATA(line) = zcl_cloud_logger_conversion=>entry_as_flat( VALUE #( symsg   = VALUE #( msgty = 'W' )
+                                                                      message = `Price checked` ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = line
+                                        exp = `Price checked`
+                                        msg = `An entry without message class must be rendered as its text` ).
+  ENDMETHOD.
+
+  METHOD given_context_then_prefixed.
+    DATA(line) = zcl_cloud_logger_conversion=>entry_as_flat( VALUE #( symsg   = VALUE #( msgty = 'W' )
+                                                                      message = `Price checked`
+                                                                      context = `Order 4711` ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = line
+                                        exp = `[Order 4711] Price checked`
+                                        msg = `The context of an entry must be shown in brackets before the line` ).
+  ENDMETHOD.
+
+  METHOD given_msgno_000_then_key_kept.
+    DATA(line) = zcl_cloud_logger_conversion=>entry_as_flat( VALUE #( symsg   = VALUE #( msgty = 'I'
+                                                                                         msgid = 'ZMY'
+                                                                                         msgno = '000' )
+                                                                      message = `Started` ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = line
+                                        exp = `I000(ZMY) - Started`
+                                        msg = `Message number 000 is a valid number: the class alone decides` ).
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+CLASS ltc_entries_as_bapiret2 DEFINITION FINAL
+  FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+
+  PRIVATE SECTION.
+    METHODS given_entries_then_row_each     FOR TESTING.
+    METHODS given_long_text_then_220        FOR TESTING.
+    METHODS given_no_entries_then_empty     FOR TESTING.
+
+ENDCLASS.
+
+
+CLASS ltc_entries_as_bapiret2 IMPLEMENTATION.
+
+  METHOD given_entries_then_row_each.
+    DATA(rows) = zcl_cloud_logger_conversion=>entries_as_bapiret2(
+                     VALUE #( ( symsg   = VALUE #( msgty = 'E'
+                                                   msgid = 'ZMY'
+                                                   msgno = '042'
+                                                   msgv1 = '4711'
+                                                   msgv4 = 'last' )
+                                message = `Order 4711 not found` )
+                              ( symsg   = VALUE #( msgty = 'W' )
+                                message = `Price checked` ) ) ).
+
+    cl_abap_unit_assert=>assert_equals(
+        act = rows
+        exp = VALUE zif_cloud_logger=>bapiret2_messages( ( type       = 'E'
+                                                           id         = 'ZMY'
+                                                           number     = '042'
+                                                           message_v1 = '4711'
+                                                           message_v4 = 'last'
+                                                           message    = 'Order 4711 not found' )
+                                                         ( type    = 'W'
+                                                           message = 'Price checked' ) )
+        msg = `Every entry must become one row with its key, variables and text, in the same order` ).
+  ENDMETHOD.
+
+  METHOD given_long_text_then_220.
+    DATA(rows) = zcl_cloud_logger_conversion=>entries_as_bapiret2(
+                     VALUE #( ( symsg   = VALUE #( msgty = 'I' )
+                                message = repeat( val = `x`
+                                                  occ = 300 ) ) ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = strlen( rows[ 1 ]-message )
+                                        exp = 220
+                                        msg = `The message field holds its native 220 characters` ).
+  ENDMETHOD.
+
+  METHOD given_no_entries_then_empty.
+    DATA(rows) = zcl_cloud_logger_conversion=>entries_as_bapiret2( VALUE #( ) ).
+
+    cl_abap_unit_assert=>assert_initial( act = rows
+                                         msg = `No entries, no rows` ).
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+CLASS ltc_previous_exceptions DEFINITION FINAL
+  FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
+
+  PRIVATE SECTION.
+    METHODS given_two_previous_then_order   FOR TESTING.
+    METHODS given_no_previous_then_empty    FOR TESTING.
+    METHODS given_unbound_then_empty        FOR TESTING.
+    METHODS given_long_chain_then_capped    FOR TESTING.
+
+ENDCLASS.
+
+
+CLASS ltc_previous_exceptions IMPLEMENTATION.
+
+  METHOD given_two_previous_then_order.
+    DATA(cause)   = NEW cx_sy_zerodivide( ).
+    DATA(wrapped) = NEW lth_keyless_failure( previous = cause ).
+    DATA(failure) = NEW lth_keyless_failure( previous = wrapped ).
+
+    DATA(previous) = zcl_cloud_logger_conversion=>previous_exceptions( failure ).
+
+    cl_abap_unit_assert=>assert_equals(
+        act = previous
+        exp = VALUE zcl_cloud_logger_conversion=>exceptions( ( wrapped ) ( cause ) )
+        msg = `The direct previous exception must come first and the original cause last` ).
+  ENDMETHOD.
+
+  METHOD given_no_previous_then_empty.
+    DATA(previous) = zcl_cloud_logger_conversion=>previous_exceptions( NEW lth_keyless_failure( ) ).
+
+    cl_abap_unit_assert=>assert_initial( act = previous
+                                         msg = `The exception itself is not one of its previous exceptions` ).
+  ENDMETHOD.
+
+  METHOD given_unbound_then_empty.
+    DATA(previous) = zcl_cloud_logger_conversion=>previous_exceptions( VALUE #( ) ).
+
+    cl_abap_unit_assert=>assert_initial( act = previous
+                                         msg = `An unbound reference has no previous exceptions` ).
+  ENDMETHOD.
+
+  METHOD given_long_chain_then_capped.
+    DATA failure TYPE REF TO cx_root.
+    DATA(longer_than_cap) = zcl_cloud_logger_conversion=>max_previous_exceptions + 5.
+
+    DO longer_than_cap TIMES.
+      failure = NEW lth_keyless_failure( previous = failure ).
+    ENDDO.
+
+    DATA(previous) = zcl_cloud_logger_conversion=>previous_exceptions( failure ).
+
+    cl_abap_unit_assert=>assert_equals( act = lines( previous )
+                                        exp = zcl_cloud_logger_conversion=>max_previous_exceptions
+                                        msg = `A chain that does not end must stop at the cap` ).
   ENDMETHOD.
 
 ENDCLASS.

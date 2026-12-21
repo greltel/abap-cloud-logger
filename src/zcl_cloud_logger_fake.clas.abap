@@ -42,6 +42,10 @@ CLASS zcl_cloud_logger_fake DEFINITION
       IMPORTING symsg TYPE symsg
                 !text TYPE string.
 
+    METHODS add_exception
+      IMPORTING !exception TYPE REF TO cx_root
+                severity   TYPE symsgty.
+
     " As in the real logger: without message class the variables are the text,
     " and a message without class and without variables is ignored
     METHODS log_variables_as_text
@@ -57,10 +61,6 @@ CLASS zcl_cloud_logger_fake DEFINITION
     METHODS count_of
       IMPORTING !type         TYPE symsgty
       RETURNING VALUE(result) TYPE i.
-
-    METHODS render
-      IMPORTING entry         TYPE zif_cloud_logger=>t_log_messages
-      RETURNING VALUE(result) TYPE zif_cloud_logger=>flat_message.
 
 ENDCLASS.
 
@@ -121,11 +121,27 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    add( symsg = zcl_cloud_logger_conversion=>symsg_from_exception(
-                     exception = exception
-                     severity  = zcl_cloud_logger_conversion=>normalized_severity(
-                                     msgty    = severity
-                                     fallback = zif_cloud_logger=>c_message_type-error ) )
+    DATA(entry_severity) = zcl_cloud_logger_conversion=>normalized_severity(
+                               msgty    = severity
+                               fallback = zif_cloud_logger=>c_message_type-error ).
+
+    add_exception( exception = exception
+                   severity  = entry_severity ).
+
+    IF include_previous = abap_false.
+      RETURN.
+    ENDIF.
+
+    " As in the real logger: every exception of the chain gets an entry of its own
+    LOOP AT zcl_cloud_logger_conversion=>previous_exceptions( exception ) INTO DATA(cause).
+      add_exception( exception = cause
+                     severity  = entry_severity ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD add_exception.
+    add( symsg = zcl_cloud_logger_conversion=>symsg_from_exception( exception = exception
+                                                                    severity  = severity )
          text  = exception->get_text( ) ).
   ENDMETHOD.
 
@@ -233,19 +249,11 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
 
   METHOD zif_cloud_logger~get_messages_flat.
     result = VALUE #( FOR entry IN zif_cloud_logger~get_messages( min_severity )
-                      ( render( entry ) ) ).
+                      ( zcl_cloud_logger_conversion=>entry_as_flat( entry ) ) ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~get_messages_as_bapiret2.
-    result = VALUE #( FOR entry IN zif_cloud_logger~get_messages( min_severity )
-                      ( id         = entry-symsg-msgid
-                        number     = entry-symsg-msgno
-                        type       = entry-symsg-msgty
-                        message_v1 = entry-symsg-msgv1
-                        message_v2 = entry-symsg-msgv2
-                        message_v3 = entry-symsg-msgv3
-                        message_v4 = entry-symsg-msgv4
-                        message    = entry-message ) ).
+    result = zcl_cloud_logger_conversion=>entries_as_bapiret2( zif_cloud_logger~get_messages( min_severity ) ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~get_messages_rap.
@@ -403,17 +411,6 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
     result = REDUCE #( INIT count = 0
                        FOR entry IN entries WHERE ( type = type )
                        NEXT count = count + 1 ).
-  ENDMETHOD.
-
-  METHOD render.
-    DATA(base) = COND string(
-      WHEN entry-symsg-msgid IS INITIAL
-      THEN entry-message
-      ELSE |{ entry-symsg-msgty }{ entry-symsg-msgno }({ entry-symsg-msgid }) - { entry-message }| ).
-
-    result = COND #( WHEN entry-context IS NOT INITIAL
-                     THEN |[{ entry-context }] { base }|
-                     ELSE base ).
   ENDMETHOD.
 
 ENDCLASS.

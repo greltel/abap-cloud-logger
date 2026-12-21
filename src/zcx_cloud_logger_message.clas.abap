@@ -1,6 +1,7 @@
 "! <p class="shorttext synchronized" lang="en">Cloud Logger RAP message</p>
-"! Adapter that turns a T100 key into an {@link if_abap_behv_message}, so log
-"! entries can be handed to a RAP <em>reported</em> response.
+"! Adapter between T100 messages and {@link if_abap_behv_message}: log entries
+"! can be handed to a RAP <em>reported</em> response, and the messages of a
+"! <em>reported</em> response can be logged.
 CLASS zcx_cloud_logger_message DEFINITION
   PUBLIC
   INHERITING FROM cx_static_check
@@ -64,6 +65,22 @@ CLASS zcx_cloud_logger_message DEFINITION
       IMPORTING !message      TYPE symsg
       RETURNING VALUE(result) TYPE REF TO if_abap_behv_message.
 
+    "! Returns a RAP behavior message as SYMSG structure, ready for
+    "! {@link zif_cloud_logger.METH:log_message_add} - for the messages an EML
+    "! statement returns in <em>reported</em>, for instance. The message keeps
+    "! its T100 key and its variables; the RAP severity becomes the message
+    "! type: error E, warning W, success S, information and none I. A message
+    "! without message class is carried with its text in
+    "! {@link zif_cloud_logger.DATA:c_free_text_message} (200 characters), like
+    "! free text in {@link zif_cloud_logger.METH:get_messages_rap}. Without
+    "! class and without text, and for an unbound reference, the result is
+    "! initial: log_message_add( ) ignores it.
+    "! @parameter message | RAP behavior message, e.g. <em>%msg</em> of a reported row
+    "! @parameter result  | Message type, class, number and variables
+    CLASS-METHODS symsg_from_message
+      IMPORTING !message      TYPE REF TO if_abap_behv_message
+      RETURNING VALUE(result) TYPE symsg.
+
   PRIVATE SECTION.
     CONSTANTS:
       BEGIN OF c_placeholder_attribute,
@@ -72,6 +89,11 @@ CLASS zcx_cloud_logger_message DEFINITION
         v3 TYPE scx_attrname VALUE 'IF_T100_DYN_MSG~MSGV3',
         v4 TYPE scx_attrname VALUE 'IF_T100_DYN_MSG~MSGV4',
       END OF c_placeholder_attribute.
+
+    " Message type of a RAP severity; a message without severity is information
+    CLASS-METHODS message_type_of
+      IMPORTING severity      TYPE if_abap_behv_message=>t_severity
+      RETURNING VALUE(result) TYPE symsgty.
 
 ENDCLASS.
 
@@ -107,20 +129,47 @@ CLASS zcx_cloud_logger_message IMPLEMENTATION.
             attr2 = COND #( WHEN variables-msgv2 IS NOT INITIAL THEN c_placeholder_attribute-v2 )
             attr3 = COND #( WHEN variables-msgv3 IS NOT INITIAL THEN c_placeholder_attribute-v3 )
             attr4 = COND #( WHEN variables-msgv4 IS NOT INITIAL THEN c_placeholder_attribute-v4 ) )
-        msgty  = SWITCH #( severity
-                           WHEN if_abap_behv_message=>severity-error
-                             THEN zif_cloud_logger=>c_message_type-error
-                           WHEN if_abap_behv_message=>severity-warning
-                             THEN zif_cloud_logger=>c_message_type-warning
-                           WHEN if_abap_behv_message=>severity-success
-                             THEN zif_cloud_logger=>c_message_type-success
-                           ELSE zif_cloud_logger=>c_message_type-information )
+        msgty  = message_type_of( severity )
         msgv1  = variables-msgv1
         msgv2  = variables-msgv2
         msgv3  = variables-msgv3
         msgv4  = variables-msgv4 ).
 
     result->m_severity = severity.
+  ENDMETHOD.
+
+  METHOD message_type_of.
+    result = SWITCH #( severity
+                       WHEN if_abap_behv_message=>severity-error
+                         THEN zif_cloud_logger=>c_message_type-error
+                       WHEN if_abap_behv_message=>severity-warning
+                         THEN zif_cloud_logger=>c_message_type-warning
+                       WHEN if_abap_behv_message=>severity-success
+                         THEN zif_cloud_logger=>c_message_type-success
+                       ELSE zif_cloud_logger=>c_message_type-information ).
+  ENDMETHOD.
+
+  METHOD symsg_from_message.
+    IF message IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    DATA(type) = message_type_of( message->m_severity ).
+
+    result = zcl_cloud_logger_conversion=>symsg_from_t100_object( object   = message
+                                                                  severity = type ).
+
+    IF result-msgid IS NOT INITIAL.
+      RETURN.
+    ENDIF.
+
+    " No message class, no T100 message: the text is all there is, and without
+    " a text there is nothing to log
+    DATA(text) = message->if_message~get_text( ).
+
+    result = COND #( WHEN text IS NOT INITIAL
+                     THEN zcl_cloud_logger_conversion=>text_to_symsg( text  = text
+                                                                      msgty = type ) ).
   ENDMETHOD.
 
   METHOD new_message_from_symsg.

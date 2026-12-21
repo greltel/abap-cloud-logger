@@ -9,6 +9,13 @@ CLASS zcl_cloud_logger_conversion DEFINITION
   CREATE PRIVATE.
 
   PUBLIC SECTION.
+    "! Exceptions in the order they wrap each other, the outermost first.
+    TYPES exceptions TYPE STANDARD TABLE OF REF TO cx_root WITH EMPTY KEY.
+
+    "! How many previous exceptions of one exception are followed. No real chain
+    "! is that long; the cap ends one that leads back into itself.
+    CONSTANTS max_previous_exceptions TYPE i VALUE 20.
+
     "! Returns a valid severity: upper case, and the fallback when the value is
     "! blank or not one of I, S, W, E, A, X.
     "! @parameter msgty    | Severity as received from the caller
@@ -67,6 +74,30 @@ CLASS zcl_cloud_logger_conversion DEFINITION
                 severity      TYPE symsgty
       RETURNING VALUE(result) TYPE symsg.
 
+    "! Returns the T100 key and the message variables of any object that
+    "! implements {@link if_t100_message}: an exception, or a RAP message that
+    "! is none. For an object without T100 key, and for an unbound reference,
+    "! only the severity is filled. The variables are read like in
+    "! {@link zcl_cloud_logger_conversion.METH:symsg_from_exception}.
+    "! @parameter object   | Object to read
+    "! @parameter severity | Severity of the resulting message
+    "! @parameter result   | Message type, class, number and variables
+    CLASS-METHODS symsg_from_t100_object
+      IMPORTING !object       TYPE REF TO object
+                severity      TYPE symsgty
+      RETURNING VALUE(result) TYPE symsg.
+
+    "! Returns the exceptions an exception was raised with as <em>previous</em>:
+    "! the direct one first, the original cause last. The exception itself is
+    "! not part of the result. An exception without previous and an unbound
+    "! reference return nothing; at most
+    "! {@link zcl_cloud_logger_conversion.DATA:max_previous_exceptions} are returned.
+    "! @parameter exception | Exception whose chain is followed
+    "! @parameter result    | Previous exceptions, the direct one first
+    CLASS-METHODS previous_exceptions
+      IMPORTING !exception    TYPE REF TO cx_root
+      RETURNING VALUE(result) TYPE exceptions.
+
     "! Chooses the text of a T100 message: the resolved text, unless the message
     "! could not be resolved. The message runtime renders a message that does
     "! not exist as <em>TYPE:CLASS:NUMBER</em>; in that case, and for an empty
@@ -111,6 +142,24 @@ CLASS zcl_cloud_logger_conversion DEFINITION
       IMPORTING symsg         TYPE symsg
       RETURNING VALUE(result) TYPE string.
 
+    "! Renders one entry of the internal log as a line:
+    "! <em>[context] TNNN(CLASS) - text</em> for a T100 message, the plain text
+    "! otherwise. The message class alone decides which of the two it is:
+    "! number 000 is a valid message number.
+    "! @parameter entry  | Entry of the internal log
+    "! @parameter result | Rendered line
+    CLASS-METHODS entry_as_flat
+      IMPORTING entry         TYPE zif_cloud_logger=>t_log_messages
+      RETURNING VALUE(result) TYPE zif_cloud_logger=>flat_message.
+
+    "! Returns the entries as BAPI return table, one row per entry and in their
+    "! order. The <em>message</em> field is limited to its native 220 characters.
+    "! @parameter entries | Entries of the internal log
+    "! @parameter result  | BAPI return table
+    CLASS-METHODS entries_as_bapiret2
+      IMPORTING entries       TYPE zif_cloud_logger=>log_messages
+      RETURNING VALUE(result) TYPE zif_cloud_logger=>bapiret2_messages.
+
   PRIVATE SECTION.
     TYPES text_slices TYPE STANDARD TABLE OF string WITH EMPTY KEY.
 
@@ -153,15 +202,16 @@ CLASS zcl_cloud_logger_conversion DEFINITION
       IMPORTING !text         TYPE string
       RETURNING VALUE(result) TYPE i.
 
-    " Value of an exception attribute named in a T100 key, as message variable
+    " Value of an attribute named in a T100 key, as message variable
     CLASS-METHODS attribute_as_variable
-      IMPORTING !exception    TYPE REF TO cx_root
+      IMPORTING !object       TYPE REF TO object
                 attribute     TYPE scx_attrname
       RETURNING VALUE(result) TYPE symsgv.
 
-    " Variable held in if_t100_dyn_msg (exceptions raised with RAISE ... MESSAGE)
+    " Variable held in if_t100_dyn_msg (exceptions raised with RAISE ... MESSAGE,
+    " RAP messages of the framework)
     CLASS-METHODS dynamic_message_variable
-      IMPORTING !exception    TYPE REF TO cx_root
+      IMPORTING !object       TYPE REF TO object
                 attribute     TYPE scx_attrname
       RETURNING VALUE(result) TYPE symsgv.
 
@@ -285,12 +335,21 @@ CLASS zcl_cloud_logger_conversion IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD symsg_from_exception.
+    result = symsg_from_t100_object( object   = exception
+                                     severity = severity ).
+  ENDMETHOD.
+
+  METHOD symsg_from_t100_object.
     result-msgty = severity.
+
+    IF object IS NOT BOUND.
+      RETURN.
+    ENDIF.
 
     " CAST instead of IS INSTANCE OF on purpose: the off-stack runtime does not
     " evaluate IS INSTANCE OF against interfaces, the cast check it does.
     TRY.
-        DATA(t100_message) = CAST if_t100_message( exception ).
+        DATA(t100_message) = CAST if_t100_message( object ).
       CATCH cx_sy_move_cast_error.
         RETURN.
     ENDTRY.
@@ -304,14 +363,27 @@ CLASS zcl_cloud_logger_conversion IMPLEMENTATION.
 
     result-msgid = t100key-msgid.
     result-msgno = t100key-msgno.
-    result-msgv1 = attribute_as_variable( exception = exception
+    result-msgv1 = attribute_as_variable( object    = object
                                           attribute = t100key-attr1 ).
-    result-msgv2 = attribute_as_variable( exception = exception
+    result-msgv2 = attribute_as_variable( object    = object
                                           attribute = t100key-attr2 ).
-    result-msgv3 = attribute_as_variable( exception = exception
+    result-msgv3 = attribute_as_variable( object    = object
                                           attribute = t100key-attr3 ).
-    result-msgv4 = attribute_as_variable( exception = exception
+    result-msgv4 = attribute_as_variable( object    = object
                                           attribute = t100key-attr4 ).
+  ENDMETHOD.
+
+  METHOD previous_exceptions.
+    IF exception IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    DATA(cause) = exception->previous.
+
+    WHILE cause IS BOUND AND lines( result ) < max_previous_exceptions.
+      INSERT cause INTO TABLE result.
+      cause = cause->previous.
+    ENDWHILE.
   ENDMETHOD.
 
   METHOD attribute_as_variable.
@@ -324,12 +396,12 @@ CLASS zcl_cloud_logger_conversion IMPLEMENTATION.
     " Interface attributes are not reachable by dynamic name; the dynamic message
     " variables are read through their interface instead.
     IF attribute CP dyn_msg_attribute-prefix.
-      result = dynamic_message_variable( exception = exception
+      result = dynamic_message_variable( object    = object
                                          attribute = attribute ).
       RETURN.
     ENDIF.
 
-    ASSIGN exception->(attribute) TO <value>.
+    ASSIGN object->(attribute) TO <value>.
 
     IF sy-subrc <> 0.
       RETURN.
@@ -348,7 +420,7 @@ CLASS zcl_cloud_logger_conversion IMPLEMENTATION.
 
   METHOD dynamic_message_variable.
     TRY.
-        DATA(variables) = CAST if_t100_dyn_msg( exception ).
+        DATA(variables) = CAST if_t100_dyn_msg( object ).
       CATCH cx_sy_move_cast_error.
         RETURN.
     ENDTRY.
@@ -405,6 +477,29 @@ CLASS zcl_cloud_logger_conversion IMPLEMENTATION.
 
   METHOD variables_as_text.
     result = condense( |{ symsg-msgv1 } { symsg-msgv2 } { symsg-msgv3 } { symsg-msgv4 }| ).
+  ENDMETHOD.
+
+  METHOD entry_as_flat.
+    DATA(line) = COND string(
+      WHEN entry-symsg-msgid IS INITIAL
+      THEN entry-message
+      ELSE |{ entry-symsg-msgty }{ entry-symsg-msgno }({ entry-symsg-msgid }) - { entry-message }| ).
+
+    result = COND #( WHEN entry-context IS NOT INITIAL
+                     THEN |[{ entry-context }] { line }|
+                     ELSE line ).
+  ENDMETHOD.
+
+  METHOD entries_as_bapiret2.
+    result = VALUE #( FOR entry IN entries
+                      ( id         = entry-symsg-msgid
+                        number     = entry-symsg-msgno
+                        type       = entry-symsg-msgty
+                        message_v1 = entry-symsg-msgv1
+                        message_v2 = entry-symsg-msgv2
+                        message_v3 = entry-symsg-msgv3
+                        message_v4 = entry-symsg-msgv4
+                        message    = entry-message ) ).
   ENDMETHOD.
 
   METHOD key_matches.

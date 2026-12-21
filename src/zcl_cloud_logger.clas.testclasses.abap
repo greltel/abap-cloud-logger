@@ -36,6 +36,68 @@ CLASS lth_counted_failure IMPLEMENTATION.
 ENDCLASS.
 
 
+"! RAP message that is no exception, as a behavior pool may write it: a T100
+"! key that names an attribute of the class, or no key at all and a text
+CLASS lth_rap_message DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    INTERFACES if_abap_behv_message.
+
+    DATA order_id TYPE string READ-ONLY.
+
+    METHODS constructor
+      IMPORTING t100key  TYPE scx_t100key OPTIONAL
+                severity TYPE if_abap_behv_message=>t_severity
+                order_id TYPE string OPTIONAL
+                !text    TYPE string OPTIONAL.
+
+  PRIVATE SECTION.
+    DATA text TYPE string.
+ENDCLASS.
+
+
+CLASS lth_rap_message IMPLEMENTATION.
+
+  METHOD constructor.
+    if_t100_message~t100key         = t100key.
+    if_abap_behv_message~m_severity = severity.
+    me->order_id                    = order_id.
+    me->text                        = text.
+  ENDMETHOD.
+
+  METHOD if_message~get_text.
+    result = text.
+  ENDMETHOD.
+
+  METHOD if_message~get_longtext.
+    result = text.
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+"! Builds the exception chain the tests of include_previous share
+CLASS lth_exception_chain DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    "! A T100 exception that wraps a plain one that wraps a kernel exception
+    CLASS-METHODS three_deep
+      RETURNING VALUE(result) TYPE REF TO cx_root.
+ENDCLASS.
+
+
+CLASS lth_exception_chain IMPLEMENTATION.
+
+  METHOD three_deep.
+    DATA(cause)   = NEW cx_sy_zerodivide( ).
+    DATA(wrapped) = NEW lth_plain_failure( previous = cause ).
+
+    result = NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
+                                         previous   = wrapped
+                                         log_object = 'ZTEST_OBJECT' ).
+  ENDMETHOD.
+
+ENDCLASS.
+
+
 CLASS ltc_cloud_logger DEFINITION FINAL
   FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
 
@@ -196,6 +258,27 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     " messages without message class
     METHODS given_no_class_vars_then_text   FOR TESTING RAISING cx_static_check.
     METHODS given_no_class_no_vars_ignored  FOR TESTING RAISING cx_static_check.
+
+    " exception chain
+    METHODS given_chain_then_causes_logged  FOR TESTING RAISING cx_static_check.
+    METHODS given_chain_default_then_one    FOR TESTING RAISING cx_static_check.
+    METHODS given_chain_then_one_severity   FOR TESTING RAISING cx_static_check.
+    METHODS given_no_previous_then_one      FOR TESTING RAISING cx_static_check.
+    METHODS when_chain_added_sy_kept        FOR TESTING RAISING cx_static_check.
+
+    " RAP messages in
+    METHODS given_rap_message_then_symsg    FOR TESTING RAISING cx_static_check.
+    METHODS given_rap_attribute_then_var    FOR TESTING RAISING cx_static_check.
+    METHODS given_rap_severity_then_type FOR TESTING RAISING cx_static_check.
+    METHODS given_rap_no_class_then_text    FOR TESTING RAISING cx_static_check.
+    METHODS given_rap_empty_then_initial    FOR TESTING RAISING cx_static_check.
+    METHODS given_unbound_rap_then_initial  FOR TESTING RAISING cx_static_check.
+    METHODS when_rap_logged_then_same_back  FOR TESTING RAISING cx_static_check.
+
+    "! Message type the RAP severity becomes
+    METHODS type_of_rap_severity
+      IMPORTING severity      TYPE if_abap_behv_message=>t_severity
+      RETURNING VALUE(result) TYPE symsgty.
 
 ENDCLASS.
 
@@ -1663,6 +1746,172 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
                                         msg = `A message without class and without variables says nothing` ).
   ENDMETHOD.
 
+  METHOD given_chain_then_causes_logged.
+    DATA(failure) = lth_exception_chain=>three_deep( ).
+
+    cut->log_exception_add( exception        = failure
+                            include_previous = abap_true ).
+
+    DATA(messages) = cut->get_messages( ).
+
+    cl_abap_unit_assert=>assert_equals( act = lines( messages )
+                                        exp = 3
+                                        msg = `The exception and each previous one must get an entry of its own` ).
+    cl_abap_unit_assert=>assert_equals( act = messages[ 1 ]-symsg-msgno
+                                        exp = zcx_cloud_logger_error=>error_in_logging-msgno
+                                        msg = `The exception that was passed must come first, with its T100 key` ).
+    cl_abap_unit_assert=>assert_equals( act = messages[ 2 ]-message
+                                        exp = failure->previous->get_text( )
+                                        msg = `The direct previous exception must follow` ).
+    cl_abap_unit_assert=>assert_equals( act = messages[ 3 ]-message
+                                        exp = failure->previous->previous->get_text( )
+                                        msg = `The original cause must come last` ).
+  ENDMETHOD.
+
+  METHOD given_chain_default_then_one.
+    cut->log_exception_add( lth_exception_chain=>three_deep( ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
+                                        exp = 1
+                                        msg = `Without include_previous only the exception itself is logged` ).
+  ENDMETHOD.
+
+  METHOD given_chain_then_one_severity.
+    cut->log_exception_add( exception        = lth_exception_chain=>three_deep( )
+                            severity         = 'w'
+                            include_previous = abap_true ).
+
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( 'W' )
+                                        exp = 3
+                                        msg = `Every exception of the chain must carry the severity of the call` ).
+  ENDMETHOD.
+
+  METHOD given_no_previous_then_one.
+    cut->log_exception_add( exception        = NEW lth_plain_failure( )
+                            include_previous = abap_true ).
+
+    cl_abap_unit_assert=>assert_equals( act = cut->get_message_count( )
+                                        exp = 1
+                                        msg = `An exception without previous must be logged once` ).
+  ENDMETHOD.
+
+  METHOD when_chain_added_sy_kept.
+    DATA(failure)   = lth_exception_chain=>three_deep( ).
+    DATA(of_caller) = caller_message( ).
+
+    cut->log_exception_add( exception        = failure
+                            include_previous = abap_true ).
+
+    cl_abap_unit_assert=>assert_equals( act = sy_message( )
+                                        exp = of_caller
+                                        msg = `Logging a chain of exceptions must not change SY-MSG* of the caller` ).
+  ENDMETHOD.
+
+  METHOD given_rap_message_then_symsg.
+    DATA(message) = zcx_cloud_logger_message=>new_message( class    = 'CL'
+                                                           number   = '000'
+                                                           severity = if_abap_behv_message=>severity-warning
+                                                           v1       = 'first'
+                                                           v2       = 'second' ).
+
+    DATA(symsg) = zcx_cloud_logger_message=>symsg_from_message( message ).
+
+    cl_abap_unit_assert=>assert_equals( act = symsg
+                                        exp = VALUE symsg( msgty = 'W'
+                                                           msgid = 'CL'
+                                                           msgno = '000'
+                                                           msgv1 = 'first'
+                                                           msgv2 = 'second' )
+                                        msg = `Key, variables and severity of a RAP message must become the SYMSG` ).
+  ENDMETHOD.
+
+  METHOD given_rap_attribute_then_var.
+    DATA(message) = NEW lth_rap_message( t100key  = VALUE #( msgid = 'Z_CLOUD_LOGGER'
+                                                             msgno = '003'
+                                                             attr1 = 'ORDER_ID' )
+                                         severity = if_abap_behv_message=>severity-error
+                                         order_id = `4711` ).
+
+    DATA(symsg) = zcx_cloud_logger_message=>symsg_from_message( message ).
+
+    cl_abap_unit_assert=>assert_equals( act = symsg
+                                        exp = VALUE symsg( msgty = 'E'
+                                                           msgid = 'Z_CLOUD_LOGGER'
+                                                           msgno = '003'
+                                                           msgv1 = '4711' )
+                                        msg = `An attribute named in the T100 key must become the variable` ).
+  ENDMETHOD.
+
+  METHOD given_rap_severity_then_type.
+    DATA(types) = type_of_rap_severity( if_abap_behv_message=>severity-error ) &&
+                  type_of_rap_severity( if_abap_behv_message=>severity-warning ) &&
+                  type_of_rap_severity( if_abap_behv_message=>severity-information ) &&
+                  type_of_rap_severity( if_abap_behv_message=>severity-success ) &&
+                  type_of_rap_severity( if_abap_behv_message=>severity-none ).
+
+    cl_abap_unit_assert=>assert_equals( act = types
+                                        exp = `EWISI`
+                                        msg = `Error, warning, information and success keep their type; none is I` ).
+  ENDMETHOD.
+
+  METHOD type_of_rap_severity.
+    DATA(symsg) = zcx_cloud_logger_message=>symsg_from_message(
+                      NEW lth_rap_message( t100key  = VALUE #( msgid = 'Z_CLOUD_LOGGER'
+                                                               msgno = '001' )
+                                           severity = severity ) ).
+
+    result = symsg-msgty.
+  ENDMETHOD.
+
+  METHOD given_rap_no_class_then_text.
+    DATA(message) = NEW lth_rap_message( severity = if_abap_behv_message=>severity-error
+                                         text     = `Price missing` ).
+
+    DATA(symsg) = zcx_cloud_logger_message=>symsg_from_message( message ).
+
+    cl_abap_unit_assert=>assert_equals( act = symsg
+                                        exp = VALUE symsg( msgty = 'E'
+                                                           msgid = zif_cloud_logger=>c_free_text_message-msgid
+                                                           msgno = zif_cloud_logger=>c_free_text_message-msgno
+                                                           msgv1 = 'Price missing' )
+                                        msg = `A message without class must carry its text in the free-text message` ).
+  ENDMETHOD.
+
+  METHOD given_rap_empty_then_initial.
+    DATA(message) = NEW lth_rap_message( if_abap_behv_message=>severity-error ).
+
+    DATA(symsg) = zcx_cloud_logger_message=>symsg_from_message( message ).
+
+    cl_abap_unit_assert=>assert_initial( act = symsg
+                                         msg = `A message without class and without text says nothing` ).
+  ENDMETHOD.
+
+  METHOD given_unbound_rap_then_initial.
+    DATA(symsg) = zcx_cloud_logger_message=>symsg_from_message( VALUE #( ) ).
+
+    cl_abap_unit_assert=>assert_initial( act = symsg
+                                         msg = `An unbound reference must give an initial SYMSG` ).
+  ENDMETHOD.
+
+  METHOD when_rap_logged_then_same_back.
+    DATA(message) = zcx_cloud_logger_message=>new_message( class    = 'Z_CLOUD_LOGGER'
+                                                           number   = '003'
+                                                           severity = if_abap_behv_message=>severity-warning
+                                                           v1       = 'ZTEST_OBJECT' ).
+
+    cut->log_message_add( zcx_cloud_logger_message=>symsg_from_message( message ) ).
+
+    DATA(rap)      = cut->get_messages_rap( ).
+    DATA(returned) = rap[ 1 ].
+
+    cl_abap_unit_assert=>assert_equals( act = zcx_cloud_logger_message=>symsg_from_message( returned )
+                                        exp = zcx_cloud_logger_message=>symsg_from_message( message )
+                                        msg = `A logged RAP message must come back with its key and variables` ).
+    cl_abap_unit_assert=>assert_equals( act = returned->m_severity
+                                        exp = message->m_severity
+                                        msg = `A logged RAP message must come back with its severity` ).
+  ENDMETHOD.
+
 ENDCLASS.
 
 
@@ -2125,6 +2374,7 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_new_log_fails_no_delete   FOR TESTING RAISING cx_static_check.
     METHODS given_reset_fails_log_kept      FOR TESTING RAISING cx_static_check.
     METHODS when_reset_then_delete_first    FOR TESTING RAISING cx_static_check.
+    METHODS given_cause_rejected_raises     FOR TESTING RAISING cx_static_check.
 
     " emergency log
     METHODS given_emergency_then_opened     FOR TESTING RAISING cx_static_check.
@@ -2132,6 +2382,7 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS when_string_then_carrier_sent   FOR TESTING RAISING cx_static_check.
     METHODS when_message_then_mirrored      FOR TESTING RAISING cx_static_check.
     METHODS when_exception_then_sev_sent    FOR TESTING RAISING cx_static_check.
+    METHODS when_chain_then_each_mirrored   FOR TESTING RAISING cx_static_check.
     METHODS when_created_sy_restored        FOR TESTING RAISING cx_static_check.
     METHODS when_log_opened_sy_restored     FOR TESTING RAISING cx_static_check.
     METHODS when_text_mirrored_sy_restored  FOR TESTING RAISING cx_static_check.
@@ -2275,6 +2526,8 @@ CLASS ltc_logger_contract DEFINITION FINAL
     METHODS when_filtered_then_same         FOR TESTING RAISING cx_static_check.
     METHODS when_lower_sev_searched_same    FOR TESTING RAISING cx_static_check.
     METHODS when_no_class_then_same         FOR TESTING RAISING cx_static_check.
+    METHODS when_chain_then_same            FOR TESTING RAISING cx_static_check.
+    METHODS when_rap_messages_then_same     FOR TESTING RAISING cx_static_check.
 
     METHODS observed
       IMPORTING logger        TYPE REF TO zif_cloud_logger
@@ -2865,6 +3118,26 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
     ENDTRY.
   ENDMETHOD.
 
+  METHOD given_cause_rejected_raises.
+    DATA(log) = NEW ltd_rejecting_log( ).
+    log->reject_item( 2 ).
+    DATA(logger) = logger_on( log ).
+
+    TRY.
+        logger->log_exception_add( exception        = lth_exception_chain=>three_deep( )
+                                   include_previous = abap_true ).
+        cl_abap_unit_assert=>fail( `A rejected exception of the chain must raise` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>error_in_logging
+                                            msg = `The rejection must be reported as error_in_logging` ).
+        cl_abap_unit_assert=>assert_equals( act = logger->get_message_count( )
+                                            exp = 1
+                                            msg = `The entry written before the rejection must stay` ).
+    ENDTRY.
+  ENDMETHOD.
+
   METHOD given_row_rejected_rest_kept.
     DATA(log) = NEW ltd_rejecting_log( ).
     log->reject_item( 2 ).
@@ -3038,6 +3311,17 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = persistence->mirrored_severity
                                         exp = 'W'
                                         msg = `The severity of the exception must reach the emergency log` ).
+  ENDMETHOD.
+
+  METHOD when_chain_then_each_mirrored.
+    DATA(logger) = emergency_logger( ).
+
+    logger->log_exception_add( exception        = lth_exception_chain=>three_deep( )
+                               include_previous = abap_true ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->mirrored_exceptions
+                                        exp = 3
+                                        msg = `Every exception of the chain must reach the emergency log` ).
   ENDMETHOD.
 
   METHOD when_created_sy_restored.
@@ -4014,6 +4298,37 @@ CLASS ltc_logger_contract IMPLEMENTATION.
                       min_severity = 'X' ).
     assert_same_with( entries      = 6
                       min_severity = '?' ).
+  ENDMETHOD.
+
+  METHOD when_chain_then_same.
+    LOOP AT both INTO DATA(logger).
+      logger->log_exception_add( exception        = lth_exception_chain=>three_deep( )
+                                 include_previous = abap_true ).
+      logger->log_exception_add( exception        = lth_exception_chain=>three_deep( )
+                                 severity         = 'W'
+                                 include_previous = abap_false ).
+      logger->log_exception_add( exception        = VALUE #( )
+                                 include_previous = abap_true ).
+    ENDLOOP.
+
+    assert_same_with( 4 ).
+  ENDMETHOD.
+
+  METHOD when_rap_messages_then_same.
+    DATA(with_key)  = zcx_cloud_logger_message=>new_message( class    = 'Z_CLOUD_LOGGER'
+                                                             number   = '003'
+                                                             severity = if_abap_behv_message=>severity-warning
+                                                             v1       = 'ZTEST_OBJECT' ).
+    DATA(with_text) = NEW lth_rap_message( severity = if_abap_behv_message=>severity-error
+                                           text     = `Price missing` ).
+
+    LOOP AT both INTO DATA(logger).
+      logger->log_message_add( zcx_cloud_logger_message=>symsg_from_message( with_key ) ).
+      logger->log_message_add( zcx_cloud_logger_message=>symsg_from_message( with_text ) ).
+      logger->log_message_add( zcx_cloud_logger_message=>symsg_from_message( VALUE #( ) ) ).
+    ENDLOOP.
+
+    assert_same_with( 2 ).
   ENDMETHOD.
 
   METHOD observed.

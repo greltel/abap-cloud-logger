@@ -189,14 +189,22 @@ INTERFACE zif_cloud_logger
   "! conversions see the real message. A key attribute that is not elementary
   "! (a table, a structure, a reference) yields an empty variable; numbers and
   "! dates are formatted like in a string template. An unbound reference is ignored.
+  "! With <em>include_previous</em> the exceptions the exception was raised with
+  "! as <em>previous</em> are added as well - usually the real cause. Each gets
+  "! an entry of its own with the same severity: the exception itself first,
+  "! then its previous one, the original cause last. At most 20 previous
+  "! exceptions are followed. If the Application Log rejects one of them, the
+  "! entries written before it stay and the rejection is raised.
   "! @parameter severity               | Severity in upper or lower case; blank or unknown becomes error
   "! @parameter exception              | Exception to log
+  "! @parameter include_previous       | abap_true also adds the chain of previous exceptions
   "! @parameter self                   | This logger, for chaining
-  "! @raising   zcx_cloud_logger_error | The Application Log rejected the entry, or the instance was released
+  "! @raising   zcx_cloud_logger_error | The Application Log rejected an entry, or the instance was released
   METHODS log_exception_add
-    IMPORTING severity    TYPE symsgty DEFAULT c_message_type-error
-              !exception  TYPE REF TO cx_root
-    RETURNING VALUE(self) TYPE REF TO zif_cloud_logger
+    IMPORTING severity         TYPE symsgty      DEFAULT c_message_type-error
+              !exception       TYPE REF TO cx_root
+              include_previous TYPE abap_boolean DEFAULT abap_false
+    RETURNING VALUE(self)      TYPE REF TO zif_cloud_logger
     RAISING   zcx_cloud_logger_error.
 
   "! Adds a table of BAPI return structures, optionally keeping only entries at
