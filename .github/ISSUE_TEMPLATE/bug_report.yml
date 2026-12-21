@@ -7,7 +7,7 @@ body:
     attributes:
       label: Library version
       description: Value of zif_cloud_logger=>c_version
-      placeholder: "2.5.0"
+      placeholder: "2.6.0"
     validations:
       required: true
   - type: input

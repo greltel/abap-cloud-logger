@@ -7,6 +7,18 @@ runtime as `zif_cloud_logger=>c_version`.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-21
+
+Two additions for what a caller usually wants in the log and could not get there before:
+the cause behind an exception, and the messages of a RAP `reported` response. Both are
+additive: `log_exception_add( )` has a new optional parameter, `zcx_cloud_logger_message`
+a new static method. `zif_cloud_logger` has no new method.
+
+Verified on S/4HANA 2025 FPS01: ABAP Unit green in ADT (301 tests), ATC variant
+`ABAP_CLOUD_READINESS` without findings, API state of `zif_cloud_logger` and
+`zcx_cloud_logger_message` unchanged (C1), and a system check of an exception chain in the
+Application Log and in the emergency log. Not run on S/4HANA 2023 FPS03 for this release.
+
 ### Added
 - `log_exception_add( )` has a new optional parameter `include_previous` (default
   `abap_false`). With `abap_true` the exceptions the exception was raised with as `previous`
