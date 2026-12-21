@@ -978,7 +978,7 @@ CLASS ltc_previous_exceptions IMPLEMENTATION.
 
     cl_abap_unit_assert=>assert_equals(
         act = previous
-        exp = VALUE zcl_cloud_logger_conversion=>exceptions( ( wrapped ) ( cause ) )
+        exp = VALUE zcl_cloud_logger_conversion=>exception_chain( ( wrapped ) ( cause ) )
         msg = `The direct previous exception must come first and the original cause last` ).
   ENDMETHOD.
 
