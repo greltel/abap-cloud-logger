@@ -12,8 +12,9 @@ runtime as `zif_cloud_logger=>c_version`.
   `abap_false`). With `abap_true` the exceptions the exception was raised with as `previous`
   are logged as well, each as an entry of its own with the same severity: the exception
   itself first, the original cause last, at most 20 previous exceptions. The Application
-  Log, the internal log and the emergency log all get them; `zcl_cloud_logger_fake` does
-  the same. Without the parameter nothing changes.
+  Log and the internal log get them, and `zcl_cloud_logger_fake` does the same. The
+  emergency log is given the exception once: XCO writes its previous exceptions itself.
+  Without the parameter nothing changes.
 - `zcx_cloud_logger_message=>symsg_from_message( )` turns a RAP behavior message
   (`if_abap_behv_message`, for instance `%msg` of a `reported` row) into a SYMSG structure
   for `log_message_add( )`. T100 key and variables are kept, the RAP severity becomes the
