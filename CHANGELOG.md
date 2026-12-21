@@ -7,6 +7,27 @@ runtime as `zif_cloud_logger=>c_version`.
 
 ## [Unreleased]
 
+### Added
+- `log_exception_add( )` has a new optional parameter `include_previous` (default
+  `abap_false`). With `abap_true` the exceptions the exception was raised with as `previous`
+  are logged as well, each as an entry of its own with the same severity: the exception
+  itself first, the original cause last, at most 20 previous exceptions. The Application
+  Log, the internal log and the emergency log all get them; `zcl_cloud_logger_fake` does
+  the same. Without the parameter nothing changes.
+- `zcx_cloud_logger_message=>symsg_from_message( )` turns a RAP behavior message
+  (`if_abap_behv_message`, for instance `%msg` of a `reported` row) into a SYMSG structure
+  for `log_message_add( )`. T100 key and variables are kept, the RAP severity becomes the
+  message type, and a message without message class is carried with its text in message
+  `Z_CLOUD_LOGGER 001`. `zif_cloud_logger` has no new method for it.
+
+### Changed
+- The flat line and the BAPIRET2 row of an entry are built in `zcl_cloud_logger_conversion`
+  (`entry_as_flat`, `entries_as_bapiret2`); the logger and the fake had the same code
+  twice. What `get_messages_flat( )` and `get_messages_as_bapiret2( )` return is unchanged.
+- `zcl_cloud_logger_conversion=>symsg_from_t100_object( )` reads the T100 key and the
+  variables of any object that implements `if_t100_message`, not of exceptions only;
+  `symsg_from_exception( )` uses it.
+
 ## [2.5.0] - 2026-12-12
 
 Bug fixes after a full audit of 2.4.1, each confirmed by a test and, where only the system
