@@ -43,6 +43,9 @@ class. No signature of `zif_cloud_logger`, `get_instance( )` or `load( )` change
   class of its own.
 - README: the `expiry_date` example of `get_instance( )` no longer computes the date from
   today; see Fixed. `free( )` belongs after the commit that follows a save.
+- README: Application Log objects are created in ADT. It named `SLG0` before, but an object
+  created there is refused for ABAP for Cloud Development on S/4HANA 2025. The pull needs the
+  authorization for object type `APLO`.
 
 ### Fixed
 - **Lost update for a log its creator still writes to.** Only `load( )` took the lock. A

@@ -70,8 +70,16 @@ returns the `if_bali_log` object). What it adds:
 1. Pull the repository with [abapGit](https://abapgit.org) into a package of your choice
    (ABAP language version *ABAP for Cloud Development*).
 2. The Application Log object `Z_CLOUD_LOG_SAMPLE` (sub-object `SETUP`) ships with the
-   repository and is used by the tests and the demo. For your own logs create an Application
-   Log object in the *Maintain Application Log Object* app (Fiori) or `SLG0` (on-premise).
+   repository and is used by the tests and the demo. The pull creates a repository object of
+   type `APLO`, for which your user needs the authorization (`S_DEVELOP`, object type
+   `APLO`). If that object is missing, all tests that create a logger fail in their setup.
+
+   For your own logs create an Application Log object in ADT (*New > Other ABAP Repository
+   Object > Application Log Object*), in a package of the same software component as the
+   logger. `SLG0` is not enough: on S/4HANA 2025 an object created there had no entry in the
+   object directory, and the Application Log refused it with *The use of APLO ... is not
+   permitted*.
+
    Every logger needs an object, also with `db_save = abap_false`: the Application Log
    accepts no log without one. In unit tests, `zcl_cloud_logger_fake` needs none.
 3. Run the ABAP Unit tests of the package: `zcl_cloud_logger`,
@@ -547,7 +555,7 @@ the class constants:
 
 | textid | Message | When |
 |---|---|---|
-| `error_in_creation` | 003 | `cl_bali_log` refused to create the log or header (e.g. unknown log object) |
+| `error_in_creation` | 003 | `cl_bali_log` refused to create the log or header (e.g. unknown log object, or one the logger may not use, see [Installation](#installation)); `previous` has the reason |
 | `object_required` | 006 | no Application Log object was passed |
 | `invalid_trim_limit` | 008 | negative `trim_limit`, in `create( )`, `get_instance( )` and `load( )` |
 | `invalid_retention` | 013 | negative `retention_days` in `create( )` |
