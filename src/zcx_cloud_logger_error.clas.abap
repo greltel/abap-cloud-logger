@@ -150,6 +150,8 @@ CLASS zcx_cloud_logger_error DEFINITION
                 log_object TYPE cl_bali_header_setter=>ty_object OPTIONAL
                 log_handle TYPE balloghndl OPTIONAL.
 
+  PRIVATE SECTION.
+
 ENDCLASS.
 
 
