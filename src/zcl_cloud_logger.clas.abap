@@ -110,7 +110,7 @@ CLASS zcl_cloud_logger DEFINITION
     "! <p>An initial field of the configuration means the default, so
     "! <em>VALUE #( object = 'ZMYAPP' retention_days = 30 )</em> is complete.</p>
     "!
-    "! @parameter config                 | Configuration, see {@link zif_cloud_log.TYPE:configuration}
+    "! @parameter config                 | Configuration, see {@link zif_cloud_log}
     "! @parameter result                 | New logger, owned by the caller
     "! @raising   zcx_cloud_logger_error | No object (object_required), negative trim_limit or
     "!                                     retention_days (invalid_trim_limit, invalid_retention),
@@ -166,7 +166,7 @@ CLASS zcl_cloud_logger DEFINITION
     "! constructor's visibility (Clean ABAP). Production code goes through the
     "! factory methods; tests (local friends) inject doubles.</p>
     "!
-    "! @parameter config                 | Configuration, see {@link zif_cloud_log.TYPE:configuration}
+    "! @parameter config                 | Configuration, see {@link zif_cloud_log}
     "! @parameter collaborators          | System and database access, both required
     "! @parameter loaded_log             | A log read back from the database: the instance attaches to
     "!                                     it instead of creating a new Application Log (see load)
