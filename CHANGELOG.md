@@ -7,6 +7,69 @@ runtime as `zif_cloud_logger=>c_version`.
 
 ## [Unreleased]
 
+A second way to a logger, `create( )`, with short calls per severity, six bug fixes after an
+audit of 2.6.0, each confirmed by a test, and one common path for every entry inside the
+class. No signature of `zif_cloud_logger`, `get_instance( )` or `load( )` changed.
+
+### Added
+- `zcl_cloud_logger=>create( config )` returns a logger that belongs to its caller: it is
+  not shared, `get_instance( )` does not know it, and nobody else can free or reset it. The
+  configuration is one structure (`zif_cloud_log=>configuration`) in which an initial field
+  means the default. New settings that `get_instance( )` does not have: `retention_days`
+  (counted from the day the log is created, also after a reset), `deletable_before_expiry`
+  and `without_lock`.
+- New interface `zif_cloud_log`: everything of `zif_cloud_logger` plus the short calls
+  `error( )`, `warning( )`, `info( )` and `success( )`. `create( )` returns it,
+  `zcl_cloud_logger_fake` implements it, and it can be passed wherever a `zif_cloud_logger`
+  is expected.
+- `zcx_cloud_logger_error` has a new textid `invalid_retention` (message 013) for negative
+  `retention_days`.
+
+### Changed
+- `save_application_log( )` locks the log for the session after its first save, until
+  `free( )`, until `reset_appl_log( )` replaces it, or until the session ends. `load( )` in
+  another session raises `log_locked` for such a log as long as the logger that created it
+  holds it. A session that hands its log over must `free( )` it first, after the commit. If
+  another session holds the log already, the next save raises `log_locked` instead of
+  overwriting its entries.
+- `save_application_log( )` of a logger with `db_save = abap_false` leaves one entry in the
+  internal error trail in total, not one per call. After `clear_internal_errors( )` the next
+  such save is recorded again.
+- `load( )` reads the header, takes the lock and then reads the entries. That is one more
+  read of the log header per call.
+- Inside `zcl_cloud_logger`: every `log_*` method goes through one private method that writes
+  the Application Log item, the internal entry and the emergency mirror; the constructor
+  takes the configuration as one structure; the registry of shared instances is a local
+  class of its own.
+- README: the `expiry_date` example of `get_instance( )` no longer computes the date from
+  today; see Fixed. `free( )` belongs after the commit that follows a save.
+
+### Fixed
+- **Lost update for a log its creator still writes to.** Only `load( )` took the lock. A
+  second session could load a log after its first save, add entries and save; the next save
+  of the logger that had created the log replaced those entries, without an error.
+- **`load( )` could miss the last entries of another session.** The log was read before it
+  was locked. What the other session saved in between was not in the history of the loaded
+  logger, and its next save removed it from the database.
+- **`SY-MSG*` after a failed `get_instance( )` and after `load( )`.** The message the caller
+  had in `SY-MSG*` was replaced by one of the Application Log, so `RAISE ... USING MESSAGE`
+  in the `CATCH` raised the wrong message. Both put it back now, also when they fail.
+- **`config_mismatch` after midnight.** The README showed `expiry_date = today + 30` for
+  `get_instance( )`: in a session that runs past midnight the second call for the same key
+  raised. The check is unchanged; the documentation says what to pass, and `create( )` with
+  `retention_days` needs no date.
+- **Errors disappeared in a refused merge.** When the Application Log refused to copy the
+  items of the other logger, `merge_logs( )` dropped its entries from the internal log too,
+  and `log_contains_error( )` answered no. The entries are merged in memory in any case; the
+  refusal is in the internal error trail as before.
+- **No-op saves pushed real problems out of the internal error trail.** With
+  `db_save = abap_false` every save added an entry, and after `trim_limit` saves nothing
+  else was left.
+- A logger whose creation failed, for instance because its emergency log could not be
+  opened, left its Application Log in memory. It is released.
+- CONTRIBUTING: the off-stack stub has `enqueue` and `dequeue`, `zcl_cloud_logger_system`
+  belongs to the test run in ADT, and the version is also in `package-lock.json`.
+
 ## [2.6.0] - 2026-12-21
 
 Two additions for what a caller usually wants in the log and could not get there before:

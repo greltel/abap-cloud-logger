@@ -129,8 +129,10 @@ INTERFACE zif_cloud_logger
 
   "! Appends all entries of another logger (Application Log items, internal log
   "! and internal error trail) to this one. The other logger is left unchanged.
-  "! An unbound reference or the logger itself is ignored; Application Log
-  "! failures go to the internal error trail. Merge a logger once: nothing is
+  "! An unbound reference or the logger itself is ignored. When the Application
+  "! Log refuses the items, the internal log gets the entries all the same, so
+  "! {@link zif_cloud_logger.METH:log_contains_error} knows them, and the
+  "! refusal goes to the internal error trail. Merge a logger once: nothing is
   "! de-duplicated, a second merge of the same logger appends its entries again.
   "! Merged entries are not mirrored to the emergency log - the other logger
   "! mirrored them itself if it had one.
@@ -255,14 +257,23 @@ INTERFACE zif_cloud_logger
     RAISING   zcx_cloud_logger_error.
 
   "! Persists the log via {@link cl_bali_log_db}. The caller owns the commit.
-  "! With <em>db_save = abap_false</em> the call is a no-op that is recorded in
-  "! the internal error trail only. One Application Log holds at most 999,999
-  "! items. The log is saved with <em>keep_until_expiry</em>, so housekeeping
-  "! leaves it alone until its expiry date.
+  "! With <em>db_save = abap_false</em> the call is a no-op; the internal error
+  "! trail says so once, however often it is called. One Application Log holds at
+  "! most 999,999 items. The log is saved with <em>keep_until_expiry</em>, so
+  "! housekeeping leaves it alone until its expiry date.
+  "! From its first save on the log is locked for this session, until
+  "! {@link zif_cloud_logger.METH:free}, until
+  "! {@link zif_cloud_logger.METH:reset_appl_log} replaces it, or until the
+  "! session ends: another session that loads it meanwhile gets
+  "! <em>log_locked</em> instead of losing entries to the next save. When the
+  "! lock is refused after the first save, the save stands and the internal error
+  "! trail says so; the next save asks again and raises <em>log_locked</em>
+  "! without writing as long as another session holds the log.
   "! @parameter use_2nd_db_connection      | Save on a separate DB connection (own commit)
   "! @parameter assign_to_current_appl_job | Attach the log to the running application job
   "! @parameter self                       | This logger, for chaining
-  "! @raising   zcx_cloud_logger_error     | The Application Log could not be saved, or the instance was released
+  "! @raising   zcx_cloud_logger_error     | The Application Log could not be saved, another session
+  "!                                         holds its lock (log_locked), or the instance was released
   METHODS save_application_log
     IMPORTING use_2nd_db_connection      TYPE abap_boolean DEFAULT abap_false
               assign_to_current_appl_job TYPE abap_boolean DEFAULT abap_false
@@ -298,7 +309,8 @@ INTERFACE zif_cloud_logger
   "! Returns the entries as RAP behavior messages. T100 messages, and exceptions
   "! that carry a T100 key, keep their own key. Free text and exceptions without
   "! T100 key are wrapped in {@link zif_cloud_logger.DATA:c_free_text_message}
-  "! (200 characters). The messages carry no <em>%tky</em> or <em>%element</em>:
+  "! (200 characters, up to three fewer when a blank stands at the end of one of
+  "! its variables). The messages carry no <em>%tky</em> or <em>%element</em>:
   "! the caller builds the <em>reported</em> rows and binds them (see README).
   "! With a filter only the entries that are returned become message objects.
   "! @parameter min_severity | Lowest severity to return, see {@link zif_cloud_logger.METH:get_messages}
@@ -339,8 +351,8 @@ INTERFACE zif_cloud_logger
   "! reset, so check {@link zif_cloud_logger.METH:get_internal_errors} when the
   "! delete matters. With an emergency
   "! log, a new one is opened for the fresh log; what was mirrored before stays
-  "! on the database. A logger from {@link zcl_cloud_logger.METH:load} releases
-  "! the lock of the loaded log; the fresh log needs none, no other session knows it.
+  "! on the database. The lock of the old log is released; the fresh log is
+  "! locked when it is saved.
   "! @parameter delete_from_db         | Also delete the persisted log, if it was saved
   "! @raising   zcx_cloud_logger_error | A fresh Application Log could not be created, or the instance was released
   METHODS reset_appl_log
@@ -380,10 +392,10 @@ INTERFACE zif_cloud_logger
   "! <em>instance_released</em>, queries return empty results. The next
   "! {@link zcl_cloud_logger.METH:get_instance} with the same key creates a
   "! new instance. Calling free( ) twice is harmless, also on a stale reference
-  "! after a new instance was created. A logger from
-  "! {@link zcl_cloud_logger.METH:load} releases the lock of its log. Nothing is
-  "! deleted from the database: a saved log stays until it expires, an emergency
-  "! log until someone deletes it.
+  "! after a new instance was created. The lock of the log is released: after a
+  "! save, commit first, because before the commit another session would still
+  "! load the log as it was. Nothing is deleted from the database: a saved log
+  "! stays until it expires, an emergency log until someone deletes it.
   METHODS free.
 
   "! Starts the stopwatch. Calling it again before {@link zif_cloud_logger.METH:stop_timer}
@@ -414,7 +426,8 @@ INTERFACE zif_cloud_logger
   "! Every entry of the internal log carries it, and the flat rendering shows it
   "! for all of them. In the persisted Application Log, and in the emergency
   "! log, only free text is prefixed: T100 messages and exceptions are stored
-  "! as they are.
+  "! as they are. The prefix counts towards the 200 characters of a persisted
+  "! text, so keep the context short.
   "! @parameter context | Context text, shown as <em>[context]</em> prefix
   "! @parameter self    | This logger, for chaining
   METHODS set_context

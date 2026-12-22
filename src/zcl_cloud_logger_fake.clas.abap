@@ -1,9 +1,10 @@
 "! <p class="shorttext synchronized" lang="en">Cloud Logger test double for consumers</p>
-"! In-memory implementation of {@link zif_cloud_logger} for unit tests of code
-"! that logs. Nothing touches the Application Log or the database: entries are
-"! kept in a table you can inspect through the normal query methods, saves and
-"! resets are counted. Inject it where production code receives a
-"! {@link zif_cloud_logger}; no <em>cl_abap_testdouble</em> configuration needed.
+"! In-memory implementation of {@link zif_cloud_logger} and
+"! {@link zif_cloud_log} for unit tests of code that logs. Nothing touches the
+"! Application Log or the database: entries are kept in a table you can inspect
+"! through the normal query methods, saves and resets are counted. Inject it
+"! where production code receives one of the two interfaces; no
+"! <em>cl_abap_testdouble</em> configuration needed.
 "! The fake treats severities, BAPI return rows, exception keys, free text
 "! and searches exactly like {@link zcl_cloud_logger} - both use
 "! {@link zcl_cloud_logger_conversion}, and a contract test runs the same
@@ -21,6 +22,7 @@ CLASS zcl_cloud_logger_fake DEFINITION
 
   PUBLIC SECTION.
     INTERFACES zif_cloud_logger.
+    INTERFACES zif_cloud_log.
 
     "! Number of save_application_log( ) calls
     DATA save_calls  TYPE i READ-ONLY.
@@ -370,6 +372,30 @@ CLASS zcl_cloud_logger_fake IMPLEMENTATION.
   METHOD zif_cloud_logger~clear_internal_errors.
     self = me.
     CLEAR internal_errors.
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~error.
+    zif_cloud_logger~log_string_add( string = text
+                                     msgty  = zif_cloud_logger=>c_message_type-error ).
+    self = me.
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~warning.
+    zif_cloud_logger~log_string_add( string = text
+                                     msgty  = zif_cloud_logger=>c_message_type-warning ).
+    self = me.
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~info.
+    zif_cloud_logger~log_string_add( string = text
+                                     msgty  = zif_cloud_logger=>c_message_type-information ).
+    self = me.
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~success.
+    zif_cloud_logger~log_string_add( string = text
+                                     msgty  = zif_cloud_logger=>c_message_type-success ).
+    self = me.
   ENDMETHOD.
 
   METHOD ensure_active.

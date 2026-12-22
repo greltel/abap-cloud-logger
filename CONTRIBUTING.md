@@ -9,7 +9,8 @@ Thanks for taking the time. Bug reports, questions and pull requests are all wel
   `WRITE`, dynpros or function modules.
 * Target release: S/4HANA 2023 (ABAP 7.58) and current SAP BTP ABAP Environment.
 * Discuss larger changes in an issue first, especially anything that touches
-  `zif_cloud_logger`: every change to that interface is a release decision.
+  `zif_cloud_logger` or `zif_cloud_log`: every change to those interfaces is a release
+  decision.
 
 ## Setting up
 
@@ -33,12 +34,17 @@ The abaplint configuration enforces most of it; the points people most often tri
   in fluent methods.
 * Inline declarations (`DATA(x) = ...`), constructor expressions, `xsdbool( )`,
   `RAISE EXCEPTION NEW`, table expressions and `line_exists( )` instead of `READ TABLE`.
-* Classes are `FINAL`; the logger is `CREATE PRIVATE` with a factory.
+* Classes are `FINAL`; the logger is `CREATE PRIVATE` with factory methods.
 * ABAP Doc on every public type, constant and method. Comments explain *why*, not *what*.
 * No commented-out code, no magic literals (use the constants in `zif_cloud_logger`),
   lines ≤ 120 characters.
 * Environment access only through `zif_cloud_logger_system`, database access only through
   `zif_cloud_logger_persistence` (the emergency log included).
+* Every entry goes through the private method `write_entry( )` of the logger: a new `log_*`
+  method fills a draft and calls it, it does not touch the Application Log itself.
+* A new setting is a field of `zif_cloud_log=>configuration` whose initial value means the
+  default. `get_instance( )` gets no further parameters.
+* The shared instances live in `lcl_registry`; nothing else keeps static state.
 * Anything the logger and `zcl_cloud_logger_fake` must do alike — severities, text
   conversions, searches — goes into `zcl_cloud_logger_conversion` as a pure function, not
   into both classes.
@@ -51,7 +57,9 @@ The abaplint configuration enforces most of it; the points people most often tri
   `ltc_cloud_logger_isolated` builds the logger directly with the doubles
   `ltd_fixed_system` and `ltd_persistence_spy`; put anything that depends on time, user or
   the database there — the emergency log and `load( )` included. `ltd_rejecting_log` is an
-  Application Log that refuses an item, for the error paths.
+  Application Log that refuses an item, for the error paths, `ltd_unmergeable_log` one that
+  refuses the items of another log, and `ltd_racing_persistence` a log that another session
+  changes until the lock is granted.
 * `ltc_logger_contract` runs each scenario against the real logger and against
   `zcl_cloud_logger_fake` and compares what a consumer can observe. A change in the
   behaviour of a `log_*` or query method gets a scenario there.
@@ -104,9 +112,11 @@ about these; check them in ADT when you touch the code around them:
 * `add_item` never raises. Use `ltd_rejecting_log` to reach the error paths.
 * `SORT` is stable on Node.js; on the kernel only with `STABLE`.
 * `cl_abap_context_info`: date and time are local time, and the alias is the user name.
-* `enqueue` and `dequeue` of the Application Log do not exist in the stub, nor does the
-  class `xco_cp_message`. `release_memory` exists and invalidates the log, but nothing can
-  be said off-stack about the memory it frees.
+* `enqueue` and `dequeue` of the Application Log always succeed for a log that was not
+  released: a second session, a refused lock and the life of a lock across `COMMIT WORK`
+  exist on the system only. Use `refuse_next_lock( )` of the spy for the error paths.
+* The class `xco_cp_message` does not exist in the stub. `release_memory` exists and
+  invalidates the log, but nothing can be said off-stack about the memory it frees.
 * The message runtime: `xco_cp=>message( )->get_text( )` never raises and never returns an
   empty text off-stack. A message that does not exist is rendered as `TYPE:CLASS:NUMBER`
   plus the variables, the format of `MESSAGE ... INTO`. Whether XCO returns the same on the
@@ -132,12 +142,13 @@ the message class.
 
 - [ ] `npm run lint` and `npm test` are green
 - [ ] ABAP Unit is green in ADT (`zcl_cloud_logger`, `zcl_cloud_logger_conversion`,
-      `zcl_cloud_logger_fake`, `zcl_cloud_logger_view_console`)
+      `zcl_cloud_logger_fake`, `zcl_cloud_logger_system`, `zcl_cloud_logger_view_console`)
 - [ ] ATC with the Cloud readiness variant of your system shows no new findings
 - [ ] Public API changes are documented in ABAP Doc, README and `CHANGELOG.md`
 - [ ] Breaking changes are called out in the pull-request description
 
 ## Versioning
 
-Semantic versioning. The version is kept in three places: `zif_cloud_logger=>c_version`,
-`package.json` and the README badge. `CHANGELOG.md` follows *Keep a Changelog*.
+Semantic versioning. The version is kept in four places: `zif_cloud_logger=>c_version`,
+`package.json`, `package-lock.json` (twice, at the top) and the README badge.
+`CHANGELOG.md` follows *Keep a Changelog*.

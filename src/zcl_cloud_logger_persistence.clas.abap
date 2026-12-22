@@ -17,6 +17,11 @@ CLASS zcl_cloud_logger_persistence DEFINITION
     " The emergency log opened last; one adapter serves one logger
     DATA emergency_log TYPE REF TO if_xco_cp_bal_log.
 
+    METHODS header_data_of
+      IMPORTING !log          TYPE REF TO if_bali_log
+      RETURNING VALUE(result) TYPE zif_cloud_logger_persistence=>loaded_log
+      RAISING   cx_bali_runtime.
+
     " Maps one persisted item to an internal log entry; a T100 item keeps its key
     METHODS entry_from_item
       IMPORTING item          TYPE REF TO if_bali_item_getter
@@ -46,15 +51,25 @@ CLASS zcl_cloud_logger_persistence IMPLEMENTATION.
     cl_bali_log_db=>get_instance( )->dequeue( log ).
   ENDMETHOD.
 
+  METHOD zif_cloud_logger_persistence~load_header.
+    result = header_data_of( cl_bali_log_db=>get_instance( )->load_log( handle           = handle
+                                                                        read_only_header = abap_true ) ).
+  ENDMETHOD.
+
+  METHOD header_data_of.
+    DATA(header) = log->get_header( ).
+
+    result = VALUE #( log         = log
+                      object      = header->object
+                      subobject   = header->subobject
+                      external_id = header->external_id
+                      expiry_date = header->expiry_date ).
+  ENDMETHOD.
+
   METHOD zif_cloud_logger_persistence~load_log.
-    result-log = cl_bali_log_db=>get_instance( )->load_log( handle ).
+    result = header_data_of( cl_bali_log_db=>get_instance( )->load_log( handle ) ).
 
     DATA(header) = result-log->get_header( ).
-
-    result-object      = header->object.
-    result-subobject   = header->subobject.
-    result-external_id = header->external_id.
-    result-expiry_date = header->expiry_date.
 
     TRY.
         DATA(items) = result-log->get_all_items( ).

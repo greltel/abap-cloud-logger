@@ -98,6 +98,72 @@ CLASS lth_exception_chain IMPLEMENTATION.
 ENDCLASS.
 
 
+"! Calls the methods that write, by number, so that a test can walk through all
+"! of them: 1 to 4 add one entry of each kind, the rest writes in another way.
+CLASS lth_writing_calls DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    CONSTANTS kinds_of_entry TYPE i VALUE 4.
+    CONSTANTS all_calls      TYPE i VALUE 11.
+
+    CLASS-METHODS call
+      IMPORTING logger  TYPE REF TO zif_cloud_logger
+                !number TYPE i
+      RAISING   zcx_cloud_logger_error.
+
+  PRIVATE SECTION.
+    CLASS-METHODS add_entry
+      IMPORTING logger TYPE REF TO zif_cloud_logger
+                kind   TYPE i
+      RAISING   zcx_cloud_logger_error.
+ENDCLASS.
+
+
+CLASS lth_writing_calls IMPLEMENTATION.
+
+  METHOD call.
+    CASE number.
+      WHEN 5.
+        logger->log_syst_add( ).
+      WHEN 6.
+        logger->log_bapiret2_table_add( VALUE #( ) ).
+      WHEN 7.
+        logger->log_data_add( `data` ).
+      WHEN 8.
+        logger->merge_logs( VALUE #( ) ).
+      WHEN 9.
+        logger->start_timer( ).
+      WHEN 10.
+        logger->stop_timer( ).
+      WHEN 11.
+        logger->save_application_log( ).
+      WHEN OTHERS.
+        add_entry( logger = logger
+                   kind   = number ).
+    ENDCASE.
+  ENDMETHOD.
+
+  METHOD add_entry.
+    DATA(message) = VALUE symsg( msgty = 'E'
+                                 msgid = 'CL'
+                                 msgno = '000' ).
+
+    CASE kind.
+      WHEN 1.
+        logger->log_string_add( `text` ).
+      WHEN 2.
+        logger->log_message_add( message ).
+      WHEN 3.
+        logger->log_exception_add( NEW cx_sy_zerodivide( ) ).
+      WHEN 4.
+        logger->log_bapiret2_structure_add( VALUE #( type   = message-msgty
+                                                     id     = message-msgid
+                                                     number = message-msgno ) ).
+    ENDCASE.
+  ENDMETHOD.
+
+ENDCLASS.
+
+
 CLASS ltc_cloud_logger DEFINITION FINAL
   FOR TESTING RISK LEVEL HARMLESS DURATION SHORT.
 
@@ -273,6 +339,15 @@ CLASS ltc_cloud_logger DEFINITION FINAL
     METHODS given_rap_no_class_then_text    FOR TESTING RAISING cx_static_check.
     METHODS given_rap_empty_then_initial    FOR TESTING RAISING cx_static_check.
     METHODS given_unbound_rap_then_initial  FOR TESTING RAISING cx_static_check.
+    METHODS given_all_severities_then_rap   FOR TESTING RAISING cx_static_check.
+    METHODS given_4_variables_then_kept     FOR TESTING RAISING cx_static_check.
+    METHODS given_trim_0_then_accepted      FOR TESTING RAISING cx_static_check.
+
+    " loggers that belong to their caller
+    METHODS when_created_twice_then_apart   FOR TESTING RAISING cx_static_check.
+    METHODS given_created_then_not_shared   FOR TESTING RAISING cx_static_check.
+    METHODS given_no_object_create_raises   FOR TESTING RAISING cx_static_check.
+    METHODS given_neg_trim_create_raises    FOR TESTING RAISING cx_static_check.
     METHODS when_rap_logged_then_same_back  FOR TESTING RAISING cx_static_check.
 
     "! Message type the RAP severity becomes
@@ -1241,8 +1316,8 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
                                             exp = 0
                                             msg = `50 no-op saves must produce 0 user-facing entries` ).
         cl_abap_unit_assert=>assert_equals( act = lines( no_save_logger->get_internal_errors( ) )
-                                            exp = 50
-                                            msg = `Every no-op save must be trailed while below the cap` ).
+                                            exp = 1
+                                            msg = `The trail must tell once that saving is switched off` ).
 
       CLEANUP.
         no_save_logger->free( ).
@@ -1253,20 +1328,19 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
   METHOD given_trim_5_then_trail_5.
     DATA(small_logger) = secondary_logger( ext_number = 'TRIM_5'
                                            trim_limit = 5 ).
+    DATA(source)       = secondary_logger( 'ONE_TRAIL_ENTRY' ).
+    source->save_application_log( ).
 
-    TRY.
-        DO 10 TIMES.
-          small_logger->save_application_log( ).
-        ENDDO.
+    DO 10 TIMES.
+      small_logger->merge_logs( source ).
+    ENDDO.
 
-        cl_abap_unit_assert=>assert_equals( act = lines( small_logger->get_internal_errors( ) )
-                                            exp = 5
-                                            msg = `trim_limit 5 must cap the trail at 5 entries` ).
-
-      CLEANUP.
-        small_logger->free( ).
-    ENDTRY.
+    DATA(trail) = small_logger->get_internal_errors( ).
+    source->free( ).
     small_logger->free( ).
+    cl_abap_unit_assert=>assert_equals( act = lines( trail )
+                                        exp = 5
+                                        msg = `trim_limit 5 must cap the trail at 5 entries` ).
   ENDMETHOD.
 
   METHOD given_blank_str_sev_then_w.
@@ -1893,6 +1967,131 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
                                          msg = `An unbound reference must give an initial SYMSG` ).
   ENDMETHOD.
 
+  METHOD given_all_severities_then_rap.
+    TYPES severities TYPE STANDARD TABLE OF if_abap_behv_message=>t_severity WITH EMPTY KEY.
+
+    DATA(types) = VALUE zif_cloud_logger=>bapiret2_messages( ( type = 'A' )
+                                                             ( type = 'X' )
+                                                             ( type = 'E' )
+                                                             ( type = 'W' )
+                                                             ( type = 'S' )
+                                                             ( type = 'I' ) ).
+
+    DATA(mapped) = VALUE severities( FOR row IN types
+                                     ( zcx_cloud_logger_message=>new_message_from_symsg(
+                                           VALUE #( msgty = row-type
+                                                    msgid = 'Z_CLOUD_LOGGER'
+                                                    msgno = '006' ) )->m_severity ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = mapped
+                                        exp = VALUE severities( ( if_abap_behv_message=>severity-error )
+                                                                ( if_abap_behv_message=>severity-error )
+                                                                ( if_abap_behv_message=>severity-error )
+                                                                ( if_abap_behv_message=>severity-warning )
+                                                                ( if_abap_behv_message=>severity-success )
+                                                                ( if_abap_behv_message=>severity-information ) )
+                                        msg = `Every message type must reach RAP with its severity` ).
+  ENDMETHOD.
+
+  METHOD given_4_variables_then_kept.
+    DATA(message) = zcx_cloud_logger_message=>new_message( class    = 'CL'
+                                                           number   = '000'
+                                                           severity = if_abap_behv_message=>severity-error
+                                                           v1       = 'one'
+                                                           v2       = 'two'
+                                                           v3       = 'three'
+                                                           v4       = 'four' ).
+
+    cut->log_exception_add( CAST #( message ) ).
+
+    DATA(messages) = cut->get_messages( ).
+    cl_abap_unit_assert=>assert_equals( act = messages[ 1 ]-symsg
+                                        exp = VALUE symsg( msgty = 'E'
+                                                           msgid = 'CL'
+                                                           msgno = '000'
+                                                           msgv1 = 'one'
+                                                           msgv2 = 'two'
+                                                           msgv3 = 'three'
+                                                           msgv4 = 'four' )
+                                        msg = `All four variables of the exception must be kept` ).
+    cl_abap_unit_assert=>assert_true( act = cut->search_message( VALUE #( msgv3 = 'three'
+                                                                          msgv4 = 'four' ) )
+                                      msg = `The third and fourth variable must be searchable` ).
+    cl_abap_unit_assert=>assert_false( act = cut->search_message( VALUE #( msgv4 = 'three' ) )
+                                       msg = `A variable in another position must not match` ).
+  ENDMETHOD.
+
+  METHOD given_trim_0_then_accepted.
+    DATA(silent) = secondary_logger( ext_number = 'TRIM_0'
+                                     trim_limit = 0 ).
+
+    silent->save_application_log( ).
+
+    DATA(trail) = silent->get_internal_errors( ).
+    silent->free( ).
+    cl_abap_unit_assert=>assert_initial( act = trail
+                                         msg = `get_instance( ) must accept 0 and switch the trail off` ).
+  ENDMETHOD.
+
+  METHOD when_created_twice_then_apart.
+    DATA(config) = VALUE zif_cloud_log=>configuration( object     = test_object
+                                                       subobject  = test_subobject
+                                                       ext_number = 'OWNED' ).
+    DATA(first)  = zcl_cloud_logger=>create( config ).
+    DATA(second) = zcl_cloud_logger=>create( config ).
+
+    first->error( `only in the first` ).
+    second->free( ).
+    first->info( `the first one lives on` ).
+
+    DATA(entries) = first->get_message_count( ).
+    first->free( ).
+    cl_abap_unit_assert=>assert_equals( act = entries
+                                        exp = 2
+                                        msg = `Freeing one logger must not touch another with the same configuration` ).
+  ENDMETHOD.
+
+  METHOD given_created_then_not_shared.
+    DATA(owned) = zcl_cloud_logger=>create( VALUE #( object     = test_object
+                                                     subobject  = test_subobject
+                                                     ext_number = 'NOT_SHARED' ) ).
+
+    DATA(shared)    = secondary_logger( 'NOT_SHARED' ).
+    DATA(is_shared) = xsdbool( shared = owned ).
+
+    shared->free( ).
+    owned->info( `not freed with the shared one` ).
+    owned->free( ).
+    cl_abap_unit_assert=>assert_equals( act = is_shared
+                                        exp = abap_false
+                                        msg = `get_instance( ) must not hand out a logger that belongs to its caller` ).
+  ENDMETHOD.
+
+  METHOD given_no_object_create_raises.
+    TRY.
+        zcl_cloud_logger=>create( VALUE #( retention_days = 30 ) ).
+        cl_abap_unit_assert=>fail( `A configuration without object must raise` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>object_required
+                                            msg = `The missing object must be reported as object_required` ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD given_neg_trim_create_raises.
+    TRY.
+        zcl_cloud_logger=>create( VALUE #( object     = test_object
+                                           trim_limit = -1 ) ).
+        cl_abap_unit_assert=>fail( `A negative trim_limit must raise` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>invalid_trim_limit
+                                            msg = `The value must be reported as invalid_trim_limit` ).
+    ENDTRY.
+  ENDMETHOD.
+
   METHOD when_rap_logged_then_same_back.
     DATA(message) = zcx_cloud_logger_message=>new_message( class    = 'Z_CLOUD_LOGGER'
                                                            number   = '003'
@@ -1915,6 +2114,15 @@ CLASS ltc_cloud_logger IMPLEMENTATION.
 ENDCLASS.
 
 
+CLASS ltc_database_round_trip DEFINITION DEFERRED.
+CLASS ltc_cloud_logger_isolated DEFINITION DEFERRED.
+CLASS ltc_logger_contract DEFINITION DEFERRED.
+
+CLASS zcl_cloud_logger DEFINITION LOCAL FRIENDS ltc_database_round_trip
+                                                ltc_cloud_logger_isolated
+                                                ltc_logger_contract.
+
+
 "! Round trips through the real Application Log: save, then load( ) by handle.
 "! They cover the production persistence adapter, which the spy of the isolated
 "! tests replaces. They write to the Application Log tables but commit nothing:
@@ -1934,6 +2142,15 @@ CLASS ltc_database_round_trip DEFINITION FINAL
 
     METHODS given_saved_then_load_same     FOR TESTING RAISING cx_static_check.
     METHODS given_empty_saved_then_load_ok FOR TESTING RAISING cx_static_check.
+    METHODS given_message_then_loaded_same FOR TESTING RAISING cx_static_check.
+    METHODS given_message_then_origin_kept FOR TESTING RAISING cx_static_check.
+    METHODS when_loaded_then_lock_as_asked FOR TESTING RAISING cx_static_check.
+
+    "! Saves one message with four variables under an external id, frees the
+    "! logger and loads the log into cut; returns the entry as it was saved
+    METHODS message_saved_and_loaded
+      RETURNING VALUE(result) TYPE zif_cloud_logger=>t_log_messages
+      RAISING   cx_static_check.
 ENDCLASS.
 
 
@@ -1989,6 +2206,75 @@ CLASS ltc_database_round_trip IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals( act = cut->get_handle( )
                                         exp = handle
                                         msg = `The loaded logger must be attached to the saved log` ).
+  ENDMETHOD.
+
+  METHOD message_saved_and_loaded.
+    cut->free( ).
+    cut = zcl_cloud_logger=>get_instance( object     = test_object
+                                          subobject  = test_subobject
+                                          ext_number = 'ROUND_TRIP' ).
+    cut->log_message_add( VALUE #( msgty = 'E'
+                                   msgid = 'Z_CLOUD_LOGGER'
+                                   msgno = '001'
+                                   msgv1 = 'one'
+                                   msgv2 = 'two'
+                                   msgv3 = 'three'
+                                   msgv4 = 'four' ) )->save_application_log( ).
+    DATA(entries) = cut->get_messages( ).
+    result = entries[ 1 ].
+    DATA(handle) = cut->get_handle( ).
+    cut->free( ).
+
+    cut = zcl_cloud_logger=>load( handle ).
+  ENDMETHOD.
+
+  METHOD given_message_then_loaded_same.
+    DATA(saved) = message_saved_and_loaded( ).
+
+    DATA(loaded) = cut->get_messages( ).
+    cl_abap_unit_assert=>assert_equals( act = loaded[ 1 ]-symsg
+                                        exp = saved-symsg
+                                        msg = `Severity, key and all variables must survive the round trip` ).
+    cl_abap_unit_assert=>assert_equals( act = loaded[ 1 ]-message
+                                        exp = saved-message
+                                        msg = `The text must survive the round trip` ).
+  ENDMETHOD.
+
+  METHOD given_message_then_origin_kept.
+    message_saved_and_loaded( ).
+
+    DATA(loaded) = cut->get_messages( ).
+    cl_abap_unit_assert=>assert_not_initial( act = loaded[ 1 ]-user_name
+                                             msg = `The entry must name the user of the log` ).
+    cl_abap_unit_assert=>assert_not_initial( act = loaded[ 1 ]-date
+                                             msg = `The entry must carry the date of the item` ).
+    cl_abap_unit_assert=>assert_equals( act = zcl_cloud_logger=>get_instance( object     = test_object
+                                                                              subobject  = test_subobject
+                                                                              ext_number = 'ROUND_TRIP' )
+                                        exp = cut
+                                        msg = `The external id must be read back as part of the key` ).
+  ENDMETHOD.
+
+  METHOD when_loaded_then_lock_as_asked.
+    " load( ) builds its own persistence, so whether it asked for the lock shows
+    " in the logger only
+    cut->save_application_log( ).
+    DATA(handle) = cut->get_handle( ).
+    cut->free( ).
+
+    cut = zcl_cloud_logger=>load( handle ).
+    DATA(loaded) = CAST zcl_cloud_logger( cut ).
+    cl_abap_unit_assert=>assert_equals( act = loaded->lock_held
+                                        exp = abap_true
+                                        msg = `load( ) must lock the log unless it is told not to` ).
+    cut->free( ).
+
+    cut = zcl_cloud_logger=>load( handle = handle
+                                  lock   = abap_false ).
+    loaded = CAST #( cut ).
+    cl_abap_unit_assert=>assert_equals( act = loaded->lock_held
+                                        exp = abap_false
+                                        msg = `load( lock = abap_false ) must not lock the log` ).
   ENDMETHOD.
 
 ENDCLASS.
@@ -2095,9 +2381,13 @@ CLASS ltd_persistence_spy DEFINITION FINAL FOR TESTING.
     DATA saved_on_2nd_db_conn TYPE abap_boolean        READ-ONLY.
     DATA saved_to_appl_job    TYPE abap_boolean        READ-ONLY.
     DATA load_calls           TYPE i                   READ-ONLY.
+    "! The log load_header( ) handed out last
+    DATA header_log           TYPE REF TO if_bali_log  READ-ONLY.
     DATA loaded_handle        TYPE balloghndl          READ-ONLY.
     DATA lock_calls           TYPE i                   READ-ONLY.
     DATA locked_log           TYPE REF TO if_bali_log  READ-ONLY.
+    "! How many saves had gone through when the lock was asked for last
+    DATA saves_before_lock    TYPE i                   READ-ONLY.
     DATA unlock_calls         TYPE i                   READ-ONLY.
     DATA unlocked_log         TYPE REF TO if_bali_log  READ-ONLY.
     "! abap_true when unlock_log( ) received a log whose memory was released already
@@ -2113,8 +2403,12 @@ CLASS ltd_persistence_spy DEFINITION FINAL FOR TESTING.
     DATA mirrored_severity    TYPE symsgty                                READ-ONLY.
 
     METHODS fail_next_save.
+    "! Every delete_log( ) from now on fails
     METHODS fail_next_delete.
+    "! The next load_header( ) fails, as for a handle the database does not know
     METHODS fail_next_load.
+    "! The next load_log( ) fails after the header was read
+    METHODS fail_next_items.
     METHODS fail_next_open.
     METHODS fail_next_mirror.
     "! The next lock_log( ) fails, as when another session holds the lock
@@ -2128,6 +2422,7 @@ CLASS ltd_persistence_spy DEFINITION FINAL FOR TESTING.
     DATA fail_save   TYPE abap_boolean.
     DATA fail_delete TYPE abap_boolean.
     DATA fail_load   TYPE abap_boolean.
+    DATA fail_items  TYPE abap_boolean.
     DATA fail_open   TYPE abap_boolean.
     DATA fail_mirror TYPE abap_boolean.
     DATA refuse_lock TYPE abap_boolean.
@@ -2208,6 +2503,10 @@ CLASS ltd_persistence_spy IMPLEMENTATION.
     fail_load = abap_true.
   ENDMETHOD.
 
+  METHOD fail_next_items.
+    fail_items = abap_true.
+  ENDMETHOD.
+
   METHOD fail_next_open.
     fail_open = abap_true.
   ENDMETHOD.
@@ -2225,8 +2524,9 @@ CLASS ltd_persistence_spy IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD zif_cloud_logger_persistence~lock_log.
-    lock_calls += 1.
-    locked_log = log.
+    lock_calls       += 1.
+    locked_log        = log.
+    saves_before_lock = save_calls.
     IF refuse_lock = abap_true.
       CLEAR refuse_lock.
       RAISE EXCEPTION NEW ltd_bali_failure( ).
@@ -2243,11 +2543,24 @@ CLASS ltd_persistence_spy IMPLEMENTATION.
     ENDIF.
   ENDMETHOD.
 
-  METHOD zif_cloud_logger_persistence~load_log.
-    load_calls   += 1.
+  METHOD zif_cloud_logger_persistence~load_header.
     loaded_handle = handle.
     IF fail_load = abap_true.
       CLEAR fail_load.
+      RAISE EXCEPTION NEW ltd_bali_failure( ).
+    ENDIF.
+    " Like the database: every read hands out a log object of its own
+    header_log = cl_bali_log=>create( ).
+    result     = VALUE #( BASE load_answer
+                          log     = header_log
+                          entries = VALUE #( ) ).
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~load_log.
+    load_calls   += 1.
+    loaded_handle = handle.
+    IF fail_items = abap_true.
+      CLEAR fail_items.
       RAISE EXCEPTION NEW ltd_bali_failure( ).
     ENDIF.
     result = load_answer.
@@ -2321,6 +2634,9 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
 
     METHODS setup    RAISING cx_static_check.
     METHODS teardown.
+
+    METHODS doubles
+      RETURNING VALUE(result) TYPE zcl_cloud_logger=>collaborators.
 
     METHODS create_logger
       IMPORTING db_save       TYPE abap_boolean DEFAULT abap_true
@@ -2428,7 +2744,7 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_active_key_then_no_lock   FOR TESTING RAISING cx_static_check.
     METHODS when_loaded_freed_then_unlock   FOR TESTING RAISING cx_static_check.
     METHODS when_freed_twice_unlock_once    FOR TESTING RAISING cx_static_check.
-    METHODS when_created_freed_no_unlock    FOR TESTING RAISING cx_static_check.
+    METHODS when_unsaved_freed_no_unlock    FOR TESTING RAISING cx_static_check.
     METHODS when_loaded_reset_then_unlock   FOR TESTING RAISING cx_static_check.
     METHODS when_reset_deleted_then_unlock  FOR TESTING RAISING cx_static_check.
     METHODS given_unlock_fails_free_quiet   FOR TESTING RAISING cx_static_check.
@@ -2440,6 +2756,74 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
     METHODS given_loaded_old_expiry_reset   FOR TESTING RAISING cx_static_check.
     METHODS given_old_expiry_then_default   FOR TESTING RAISING cx_static_check.
     METHODS given_far_expiry_then_kept      FOR TESTING RAISING cx_static_check.
+    METHODS given_expiry_date_then_in_log   FOR TESTING RAISING cx_static_check.
+
+    " what the Application Log receives and how it refuses, per kind of entry
+    METHODS when_message_then_item_written  FOR TESTING RAISING cx_static_check.
+    METHODS given_message_rejected_raises   FOR TESTING RAISING cx_static_check.
+    METHODS given_rejected_sy_restored      FOR TESTING RAISING cx_static_check.
+    METHODS when_ret2_then_mirrored         FOR TESTING RAISING cx_static_check.
+    METHODS given_loaded_when_save_then_db  FOR TESTING RAISING cx_static_check.
+    METHODS given_merged_trail_then_capped  FOR TESTING RAISING cx_static_check.
+
+    " the lock of a log this session created
+    METHODS when_saved_then_lock_taken      FOR TESTING RAISING cx_static_check.
+    METHODS when_saved_twice_one_lock       FOR TESTING RAISING cx_static_check.
+    METHODS when_saved_freed_then_unlock    FOR TESTING RAISING cx_static_check.
+    METHODS when_saved_reset_then_unlock    FOR TESTING RAISING cx_static_check.
+    METHODS given_save_fails_then_no_lock   FOR TESTING RAISING cx_static_check.
+    METHODS given_without_lock_never_asked  FOR TESTING RAISING cx_static_check.
+    METHODS given_lock_refused_save_kept    FOR TESTING RAISING cx_static_check.
+    METHODS given_lock_kept_out_no_save     FOR TESTING RAISING cx_static_check.
+    METHODS given_lock_free_again_then_ok   FOR TESTING RAISING cx_static_check.
+
+    " load( ): lock before the items, SY-MSG* on every way out
+    METHODS given_save_before_lock_seen     FOR TESTING RAISING cx_static_check.
+    METHODS given_items_unreadable_raises   FOR TESTING RAISING cx_static_check.
+    METHODS when_loaded_then_sy_restored    FOR TESTING RAISING cx_static_check.
+    METHODS given_load_fails_sy_restored    FOR TESTING RAISING cx_static_check.
+    METHODS given_create_fails_sy_restored  FOR TESTING RAISING cx_static_check.
+    METHODS when_log_reopened_sy_restored   FOR TESTING RAISING cx_static_check.
+    METHODS given_reopen_fails_sy_restored  FOR TESTING RAISING cx_static_check.
+
+    " merge and trail
+    METHODS given_merge_fails_error_seen    FOR TESTING RAISING cx_static_check.
+    METHODS given_no_op_saves_error_kept    FOR TESTING RAISING cx_static_check.
+    METHODS when_trail_cleared_no_op_again  FOR TESTING RAISING cx_static_check.
+
+    " the conflict check of get_instance( )
+    METHODS given_omitted_then_no_conflict  FOR TESTING RAISING cx_static_check.
+
+    " configuration: an initial field means the default
+    METHODS given_object_only_then_default  FOR TESTING RAISING cx_static_check.
+    METHODS given_retention_then_in_log     FOR TESTING RAISING cx_static_check.
+    METHODS given_retention_when_next_day   FOR TESTING RAISING cx_static_check.
+    METHODS given_negative_retention        FOR TESTING RAISING cx_static_check.
+    METHODS given_both_expiries_then_date   FOR TESTING RAISING cx_static_check.
+    METHODS given_deletable_then_flag_off   FOR TESTING RAISING cx_static_check.
+    METHODS given_no_trim_limit_then_100    FOR TESTING RAISING cx_static_check.
+
+    "! A logger on the doubles with this configuration; object and subobject are
+    "! filled in
+    METHODS configured_logger
+      IMPORTING config        TYPE zif_cloud_log=>configuration OPTIONAL
+      RETURNING VALUE(result) TYPE REF TO zif_cloud_logger
+      RAISING   zcx_cloud_logger_error.
+
+    "! The header of the Application Log the logger holds
+    METHODS header_of
+      IMPORTING logger        TYPE REF TO zif_cloud_logger
+      RETURNING VALUE(result) TYPE REF TO if_bali_header_getter
+      RAISING   cx_static_check.
+
+    "! Leaves a message of the caller in the fixed system and returns it
+    METHODS message_of_caller
+      RETURNING VALUE(result) TYPE symsg.
+
+    "! A logger whose Application Log refuses the first item
+    METHODS refusing_logger
+      RETURNING VALUE(result) TYPE REF TO zif_cloud_logger
+      RAISING   zcx_cloud_logger_error.
 
     "! A log as the persistence adapter returns it: two items, two entries
     METHODS persisted_log
@@ -2461,6 +2845,24 @@ CLASS ltc_cloud_logger_isolated DEFINITION FINAL
       RAISING   zcx_cloud_logger_error.
 
 ENDCLASS.
+
+"! Remembers the logger it was asked to show.
+CLASS ltd_viewer_spy DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    INTERFACES zif_cloud_logger_viewer.
+
+    DATA shown TYPE REF TO zif_cloud_logger READ-ONLY.
+ENDCLASS.
+
+
+CLASS ltd_viewer_spy IMPLEMENTATION.
+
+  METHOD zif_cloud_logger_viewer~view.
+    shown = logger.
+  ENDMETHOD.
+
+ENDCLASS.
+
 
 "! Contract between {@link zcl_cloud_logger} and the test double
 "! {@link zcl_cloud_logger_fake}: every scenario runs against both, and both
@@ -2528,6 +2930,17 @@ CLASS ltc_logger_contract DEFINITION FINAL
     METHODS when_no_class_then_same         FOR TESTING RAISING cx_static_check.
     METHODS when_chain_then_same            FOR TESTING RAISING cx_static_check.
     METHODS when_rap_messages_then_same     FOR TESTING RAISING cx_static_check.
+    METHODS when_short_calls_then_same      FOR TESTING RAISING cx_static_check.
+    METHODS when_nothing_to_do_then_self    FOR TESTING RAISING cx_static_check.
+    METHODS when_displayed_then_viewer_run  FOR TESTING RAISING cx_static_check.
+    METHODS when_trail_cleared_then_empty   FOR TESTING RAISING cx_static_check.
+    METHODS given_freed_no_write_accepted   FOR TESTING RAISING cx_static_check.
+
+    "! Calls every method that writes, one after the other, and counts those that
+    "! refuse with instance_released
+    METHODS refused_writes
+      IMPORTING logger        TYPE REF TO zif_cloud_logger
+      RETURNING VALUE(result) TYPE i.
 
     METHODS observed
       IMPORTING logger        TYPE REF TO zif_cloud_logger
@@ -2554,7 +2967,77 @@ CLASS ltc_logger_contract DEFINITION FINAL
 ENDCLASS.
 
 
-CLASS zcl_cloud_logger DEFINITION LOCAL FRIENDS ltc_cloud_logger_isolated ltc_logger_contract.
+"! Persistence of a log that another session is just finishing: that session
+"! saves its last entry and lets go of the lock between our read and our lock.
+CLASS ltd_racing_persistence DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    INTERFACES zif_cloud_logger_persistence PARTIALLY IMPLEMENTED.
+
+    CONSTANTS own_history   TYPE string VALUE `saved long ago`.
+    CONSTANTS other_session TYPE string VALUE `saved before the lock was free`.
+
+    DATA unlock_calls TYPE i READ-ONLY.
+
+    METHODS constructor.
+
+  PRIVATE SECTION.
+    "! What the database holds right now
+    DATA stored TYPE zif_cloud_logger=>log_messages.
+ENDCLASS.
+
+
+CLASS ltd_racing_persistence IMPLEMENTATION.
+
+  METHOD constructor.
+    stored = VALUE #( ( type    = 'I'
+                        symsg   = VALUE #( msgty = 'I' )
+                        message = own_history ) ).
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~load_header.
+    result = VALUE #( log         = cl_bali_log=>create( )
+                      object      = 'Z_CLOUD_LOG_SAMPLE'
+                      subobject   = 'SETUP'
+                      external_id = 'RACE'
+                      expiry_date = '20301231' ).
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~load_log.
+    result = VALUE #( BASE zif_cloud_logger_persistence~load_header( handle )
+                      entries = stored ).
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~lock_log.
+    IF NOT line_exists( stored[ message = other_session ] ).
+      INSERT VALUE #( type    = 'E'
+                      symsg   = VALUE #( msgty = 'E' )
+                      message = other_session ) INTO TABLE stored.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD zif_cloud_logger_persistence~unlock_log.
+    " free( ) in teardown gives the lock back
+    unlock_calls += 1.
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+"! Application Log that takes no items of another log, as the kernel does when
+"! the limit of 999,999 items is reached or the source log was released.
+CLASS ltd_unmergeable_log DEFINITION FINAL FOR TESTING.
+  PUBLIC SECTION.
+    INTERFACES if_bali_log PARTIALLY IMPLEMENTED.
+ENDCLASS.
+
+
+CLASS ltd_unmergeable_log IMPLEMENTATION.
+
+  METHOD if_bali_log~add_all_items_from_other_log.
+    RAISE EXCEPTION NEW ltd_bali_failure( ).
+  ENDMETHOD.
+
+ENDCLASS.
 
 
 CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
@@ -2576,15 +3059,20 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
     CLEAR registered.
   ENDMETHOD.
 
+  METHOD doubles.
+    result = VALUE #( system      = system
+                      persistence = persistence ).
+  ENDMETHOD.
+
   METHOD create_logger.
     " Built directly, so the instance is not registered in the multiton and
     " cannot collide with the integration tests above.
-    result = NEW zcl_cloud_logger( object      = test_object
-                                   subobject   = test_subobject
-                                   ext_number  = 'ISOLATED'
-                                   db_save     = db_save
-                                   system      = system
-                                   persistence = persistence ).
+    result = NEW zcl_cloud_logger(
+        config        = VALUE #( object      = test_object
+                                 subobject   = test_subobject
+                                 ext_number  = 'ISOLATED'
+                                 memory_only = xsdbool( db_save = abap_false ) )
+        collaborators = doubles( ) ).
   ENDMETHOD.
 
   METHOD given_fixed_env_then_stamped.
@@ -2833,31 +3321,31 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
       loaded-expiry_date = expiry_date.
     ENDIF.
 
-    result = NEW zcl_cloud_logger( object      = loaded-object
-                                   subobject   = loaded-subobject
-                                   ext_number  = loaded-external_id
-                                   system      = system
-                                   persistence = persistence
-                                   loaded_log  = loaded ).
+    result = NEW zcl_cloud_logger(
+        config        = VALUE #( object     = loaded-object
+                                 subobject  = loaded-subobject
+                                 ext_number = loaded-external_id )
+        collaborators = doubles( )
+        loaded_log    = loaded ).
   ENDMETHOD.
 
   METHOD load_through_spy.
-    result = zcl_cloud_logger=>load_from( handle      = handle
-                                          trim_limit  = trim_limit
-                                          lock        = lock
-                                          persistence = persistence ).
+    result = zcl_cloud_logger=>load_from( handle        = handle
+                                          config        = VALUE #( trim_limit   = trim_limit
+                                                                   without_lock = xsdbool( lock = abap_false ) )
+                                          collaborators = doubles( ) ).
     INSERT result INTO TABLE registered.
   ENDMETHOD.
 
   METHOD registered_logger.
-    DATA(logger) = NEW zcl_cloud_logger( object      = test_object
-                                         subobject   = test_subobject
-                                         ext_number  = ext_number
-                                         db_save     = abap_false
-                                         system      = system
-                                         persistence = persistence ).
+    DATA(logger) = NEW zcl_cloud_logger(
+        config        = VALUE #( object      = test_object
+                                 subobject   = test_subobject
+                                 ext_number  = ext_number
+                                 memory_only = abap_true )
+        collaborators = doubles( ) ).
 
-    zcl_cloud_logger=>register( logger ).
+    lcl_registry=>enter( logger->registry_entry( ) ).
     INSERT logger INTO TABLE registered.
     result = logger.
   ENDMETHOD.
@@ -2942,33 +3430,33 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD emergency_logger.
-    result = NEW zcl_cloud_logger( object               = test_object
-                                   subobject            = test_subobject
-                                   ext_number           = ext_number
-                                   db_save              = abap_false
-                                   enable_emergency_log = abap_true
-                                   system               = system
-                                   persistence          = persistence ).
+    result = NEW zcl_cloud_logger(
+        config        = VALUE #( object               = test_object
+                                 subobject            = test_subobject
+                                 ext_number           = ext_number
+                                 memory_only          = abap_true
+                                 enable_emergency_log = abap_true )
+        collaborators = doubles( ) ).
   ENDMETHOD.
 
   METHOD logger_on.
     " Attached like a loaded log, so the logger writes to the given Application Log
-    result = NEW zcl_cloud_logger( object      = object
-                                   subobject   = test_subobject
-                                   ext_number  = 'ON_DOUBLE'
-                                   system      = system
-                                   persistence = persistence
-                                   loaded_log  = VALUE #( log = log ) ).
+    result = NEW zcl_cloud_logger(
+        config        = VALUE #( object     = object
+                                 subobject  = test_subobject
+                                 ext_number = 'ON_DOUBLE' )
+        collaborators = doubles( )
+        loaded_log    = VALUE #( log = log ) ).
   ENDMETHOD.
 
   METHOD given_trim_0_then_no_trail.
-    DATA(silent) = NEW zcl_cloud_logger( object      = test_object
-                                         subobject   = test_subobject
-                                         ext_number  = 'TRIM_0'
-                                         db_save     = abap_false
-                                         trim_limit  = 0
-                                         system      = system
-                                         persistence = persistence ).
+    DATA(silent) = NEW zcl_cloud_logger(
+        config        = VALUE #( object        = test_object
+                                 subobject     = test_subobject
+                                 ext_number    = 'TRIM_0'
+                                 memory_only   = abap_true
+                                 without_trail = abap_true )
+        collaborators = doubles( ) ).
 
     silent->save_application_log( )->save_application_log( ).
 
@@ -2979,15 +3467,17 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
   METHOD given_trim_1_then_newest_kept.
     system->queue_stamps( VALUE #( ( ltd_fixed_system=>first_now )
                                    ( ltd_fixed_system=>second_now ) ) ).
-    DATA(short_memory) = NEW zcl_cloud_logger( object      = test_object
-                                               subobject   = test_subobject
-                                               ext_number  = 'TRIM_1'
-                                               db_save     = abap_false
-                                               trim_limit  = 1
-                                               system      = system
-                                               persistence = persistence ).
+    DATA(short_memory) = NEW zcl_cloud_logger(
+        config        = VALUE #( object      = test_object
+                                 subobject   = test_subobject
+                                 ext_number  = 'TRIM_1'
+                                 memory_only = abap_true
+                                 trim_limit  = 1 )
+        collaborators = doubles( ) ).
+    persistence->fail_next_delete( ).
 
-    short_memory->save_application_log( )->save_application_log( ).
+    short_memory->zif_cloud_logger~reset_appl_log( abap_true ).
+    short_memory->zif_cloud_logger~reset_appl_log( abap_true ).
 
     DATA(trail) = short_memory->get_internal_errors( ).
 
@@ -3451,13 +3941,13 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
 
   METHOD when_freed_then_no_persistence.
     " The adapter holds the emergency log: a freed logger must not keep it alive
-    DATA(logger) = NEW zcl_cloud_logger( object               = test_object
-                                         subobject            = test_subobject
-                                         ext_number           = 'FREED'
-                                         db_save              = abap_false
-                                         enable_emergency_log = abap_true
-                                         system               = system
-                                         persistence          = persistence ).
+    DATA(logger) = NEW zcl_cloud_logger(
+        config        = VALUE #( object               = test_object
+                                 subobject            = test_subobject
+                                 ext_number           = 'FREED'
+                                 memory_only          = abap_true
+                                 enable_emergency_log = abap_true )
+        collaborators = doubles( ) ).
 
     logger->free( ).
 
@@ -3685,20 +4175,22 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD given_active_key_log_released.
-    " The log was read from the database before the key conflict shows: it must
-    " not stay behind in Application Log memory
-    DATA(loaded) = persisted_log( ).
+    " The header was read from the database before the key conflict shows: it
+    " must not stay behind in Application Log memory
     registered_logger( 'LOADED' ).
-    persistence->answer_load_with( loaded ).
+    persistence->answer_load_with( persisted_log( ) ).
 
     TRY.
         load_through_spy( handle = 'HANDLE_OF_SAVED_LOG' ).
         cl_abap_unit_assert=>fail( `A key that is in use must not be taken over by a loaded log` ).
 
       CATCH zcx_cloud_logger_error INTO DATA(error).
-        cl_abap_unit_assert=>assert_equals( act = loaded-log->is_invalidated( )
+        cl_abap_unit_assert=>assert_equals( act = persistence->header_log->is_invalidated( )
                                             exp = abap_true
                                             msg = `The refused log must be released from Application Log memory` ).
+        cl_abap_unit_assert=>assert_equals( act = persistence->load_calls
+                                            exp = 0
+                                            msg = `The items of a refused log need not be read` ).
         cl_abap_unit_assert=>assert_equals( act = error->log_handle
                                             exp = 'HANDLE_OF_SAVED_LOG'
                                             msg = `The error must name the handle that was asked for` ).
@@ -3721,8 +4213,7 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD when_load_then_locked.
-    DATA(loaded) = persisted_log( ).
-    persistence->answer_load_with( loaded ).
+    persistence->answer_load_with( persisted_log( ) ).
 
     load_through_spy( ).
 
@@ -3730,8 +4221,11 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         exp = 1
                                         msg = `A loaded log must be locked, so a second session cannot overwrite it` ).
     cl_abap_unit_assert=>assert_equals( act = persistence->locked_log
-                                        exp = loaded-log
-                                        msg = `The lock must be taken on the log that was read` ).
+                                        exp = persistence->header_log
+                                        msg = `The lock must be taken on the header, before the items are read` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->header_log->is_invalidated( )
+                                        exp = abap_true
+                                        msg = `The header must leave the memory: a log in memory cannot be loaded` ).
   ENDMETHOD.
 
   METHOD given_lock_off_then_unlocked.
@@ -3769,8 +4263,7 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD given_lock_refused_log_freed.
-    DATA(loaded) = persisted_log( ).
-    persistence->answer_load_with( loaded ).
+    persistence->answer_load_with( persisted_log( ) ).
     persistence->refuse_next_lock( ).
 
     TRY.
@@ -3779,7 +4272,7 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
         " expected: the log is locked elsewhere
     ENDTRY.
 
-    cl_abap_unit_assert=>assert_equals( act = loaded-log->is_invalidated( )
+    cl_abap_unit_assert=>assert_equals( act = persistence->header_log->is_invalidated( )
                                         exp = abap_true
                                         msg = `The refused log must be released from Application Log memory` ).
 
@@ -3836,12 +4329,12 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         msg = `A second free( ) must not release the lock again` ).
   ENDMETHOD.
 
-  METHOD when_created_freed_no_unlock.
+  METHOD when_unsaved_freed_no_unlock.
     cut->free( ).
 
     cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
                                         exp = 0
-                                        msg = `A logger that created its own log holds no lock` ).
+                                        msg = `A logger that never saved its log holds no lock` ).
   ENDMETHOD.
 
   METHOD when_loaded_reset_then_unlock.
@@ -3943,8 +4436,7 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
 
   METHOD given_loaded_old_expiry_reset.
     " The expiry date of a loaded log was fixed when that log was created. The
-    " log that replaces it must not inherit a date that has passed. load( )
-    " runs on the real clock, so only the old date itself can be ruled out here
+    " log that replaces it must not inherit a date that has passed
     DATA(loaded) = persisted_log( ).
     loaded-expiry_date = '20200101'.
     persistence->answer_load_with( loaded ).
@@ -3954,9 +4446,10 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
 
     DATA(header) = loaded_logger->get_log_handle( )->get_header( ).
 
-    cl_abap_unit_assert=>assert_differs( act = header->expiry_date
-                                         exp = loaded-expiry_date
-                                         msg = `The log created by a reset must not inherit a past expiry date` ).
+    cl_abap_unit_assert=>assert_equals(
+        act = header->expiry_date
+        exp = CONV d( ltd_fixed_system=>fixed_date + zif_cloud_logger=>c_default_expiry_days )
+        msg = `The log created by a reset must get the default retention from today` ).
   ENDMETHOD.
 
   METHOD given_old_expiry_then_default.
@@ -3985,18 +4478,569 @@ CLASS ltc_cloud_logger_isolated IMPLEMENTATION.
                                         msg = `A reset must not shorten the retention the loaded log had` ).
   ENDMETHOD.
 
+  METHOD given_expiry_date_then_in_log.
+    DATA(logger) = CAST zif_cloud_logger( NEW zcl_cloud_logger(
+        config        = VALUE #( object      = test_object
+                                 subobject   = test_subobject
+                                 ext_number  = 'EXPIRY'
+                                 expiry_date = '20991231' )
+        collaborators = doubles( ) ) ).
+
+    DATA(header) = logger->get_log_handle( )->get_header( ).
+
+    cl_abap_unit_assert=>assert_equals( act = header->expiry_date
+                                        exp = '20991231'
+                                        msg = `The configured expiry date must reach the Application Log` ).
+    cl_abap_unit_assert=>assert_equals( act = header->keep_until_expiry
+                                        exp = abap_true
+                                        msg = `Housekeeping must keep the log until it expires` ).
+  ENDMETHOD.
+
+  METHOD refusing_logger.
+    DATA(log) = NEW ltd_rejecting_log( ).
+    log->reject_item( 1 ).
+    result = logger_on( log ).
+  ENDMETHOD.
+
+  METHOD when_message_then_item_written.
+    cut->log_message_add( VALUE #( msgty = 'E'
+                                   msgid = 'Z_CLOUD_LOGGER'
+                                   msgno = '002'
+                                   msgv1 = 'ZORDER' ) ).
+
+    DATA(items) = cut->get_log_handle( )->get_all_items( ).
+
+    cl_abap_unit_assert=>assert_equals( act = lines( items )
+                                        exp = 1
+                                        msg = `A T100 message must be written to the Application Log` ).
+    DATA(message) = CAST if_bali_message_getter( items[ 1 ]-item ).
+    cl_abap_unit_assert=>assert_equals( act = |{ message->severity }{ message->number }({ message->id })|
+                                        exp = `E002(Z_CLOUD_LOGGER)`
+                                        msg = `The item must carry severity, number and class` ).
+    cl_abap_unit_assert=>assert_equals( act = message->variable_1
+                                        exp = 'ZORDER'
+                                        msg = `The item must carry the message variable` ).
+  ENDMETHOD.
+
+  METHOD given_message_rejected_raises.
+    DATA(logger) = refusing_logger( ).
+
+    TRY.
+        logger->log_message_add( VALUE #( msgty = 'E'
+                                          msgid = 'Z_CLOUD_LOGGER'
+                                          msgno = '002' ) ).
+        cl_abap_unit_assert=>fail( `A rejected T100 message must raise` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>error_in_logging
+                                            msg = `The rejection must be reported as error_in_logging` ).
+        cl_abap_unit_assert=>assert_bound( act = error->previous
+                                           msg = `The original cx_bali_runtime must be chained as previous` ).
+        cl_abap_unit_assert=>assert_equals( act = logger->get_message_count( )
+                                            exp = 0
+                                            msg = `A rejected message must not appear in the internal log` ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD given_rejected_sy_restored.
+    system->set_message( VALUE #( msgty = 'S'
+                                  msgid = 'CL'
+                                  msgno = '001'
+                                  msgv1 = 'of the caller' ) ).
+    DATA(restored_in_setup) = lines( system->restored_messages ).
+
+    DO lth_writing_calls=>kinds_of_entry TIMES.
+      TRY.
+          lth_writing_calls=>call( logger = refusing_logger( )
+                                   number = sy-index ).
+          cl_abap_unit_assert=>fail( `Every rejected entry must raise` ).
+
+        CATCH zcx_cloud_logger_error ##NO_HANDLER.
+      ENDTRY.
+    ENDDO.
+
+    cl_abap_unit_assert=>assert_equals( act = lines( system->restored_messages ) - restored_in_setup
+                                        exp = lth_writing_calls=>kinds_of_entry
+                                        msg = `A rejected entry must put SY-MSG* back before it raises` ).
+  ENDMETHOD.
+
+  METHOD when_ret2_then_mirrored.
+    DATA(logger) = emergency_logger( ).
+
+    logger->log_bapiret2_structure_add( VALUE #( type       = 'E'
+                                                 id         = 'CL'
+                                                 number     = '000'
+                                                 message_v1 = 'mirrored' ) ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->mirrored_messages
+                                        exp = VALUE ltd_persistence_spy=>messages( ( msgty = 'E'
+                                                                                     msgid = 'CL'
+                                                                                     msgno = '000'
+                                                                                     msgv1 = 'mirrored' ) )
+                                        msg = `A BAPIRET2 row must reach the emergency log` ).
+  ENDMETHOD.
+
+  METHOD given_loaded_when_save_then_db.
+    persistence->answer_load_with( persisted_log( ) ).
+    DATA(loaded_logger) = load_through_spy( ).
+
+    loaded_logger->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->save_calls
+                                        exp = 1
+                                        msg = `A logger from load( ) must write to the database` ).
+  ENDMETHOD.
+
+  METHOD given_merged_trail_then_capped.
+    DATA(source) = create_logger( ).
+    persistence->fail_next_delete( ).
+    DO 3 TIMES.
+      source->reset_appl_log( abap_true ).
+    ENDDO.
+    DATA(target) = CAST zif_cloud_logger( NEW zcl_cloud_logger(
+        config        = VALUE #( object     = test_object
+                                 subobject  = test_subobject
+                                 ext_number = 'CAPPED'
+                                 trim_limit = 2 )
+        collaborators = doubles( ) ) ).
+
+    target->merge_logs( source ).
+
+    cl_abap_unit_assert=>assert_equals( act = lines( target->get_internal_errors( ) )
+                                        exp = 2
+                                        msg = `A merged trail must respect the trim limit of the target` ).
+  ENDMETHOD.
+
+  METHOD configured_logger.
+    result = NEW zcl_cloud_logger( config        = VALUE #( BASE config
+                                                            object    = test_object
+                                                            subobject = test_subobject )
+                                   collaborators = doubles( ) ).
+  ENDMETHOD.
+
+  METHOD header_of.
+    result = logger->get_log_handle( )->get_header( ).
+  ENDMETHOD.
+
+  METHOD message_of_caller.
+    result = VALUE #( msgty = 'E'
+                      msgid = 'CL'
+                      msgno = '001'
+                      msgv1 = 'of the caller' ).
+    system->set_message( result ).
+  ENDMETHOD.
+
+  METHOD when_saved_then_lock_taken.
+    " From the first save on another session can load( ) the log, write to it and
+    " save. Without the lock the next save of this logger replaces those entries
+    cut->log_string_add( `first checkpoint` )->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls
+                                        exp = 1
+                                        msg = `A logger that saved its log and goes on writing must hold the lock` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->locked_log
+                                        exp = cut->get_log_handle( )
+                                        msg = `The lock must be taken on the log that was saved` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->saves_before_lock
+                                        exp = 1
+                                        msg = `The log must be on the database before it is locked` ).
+  ENDMETHOD.
+
+  METHOD when_saved_twice_one_lock.
+    cut->save_application_log( )->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->save_calls
+                                        exp = 2
+                                        msg = `Both saves must reach the database` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls
+                                        exp = 1
+                                        msg = `A lock that is held must not be asked for again` ).
+  ENDMETHOD.
+
+  METHOD when_saved_freed_then_unlock.
+    cut->save_application_log( ).
+    DATA(saved_log) = cut->get_log_handle( ).
+
+    cut->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 1
+                                        msg = `free( ) must release the lock of a saved log` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlocked_log
+                                        exp = saved_log
+                                        msg = `The lock of the saved log must be released` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlocked_released
+                                        exp = abap_false
+                                        msg = `The lock must be released before the log leaves memory` ).
+  ENDMETHOD.
+
+  METHOD when_saved_reset_then_unlock.
+    " A job that saves and resets per batch: every batch has a log of its own
+    cut->save_application_log( ).
+
+    cut->reset_appl_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->unlock_calls
+                                        exp = 1
+                                        msg = `A reset must release the lock of the log it replaces` ).
+
+    cut->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls
+                                        exp = 2
+                                        msg = `The fresh log must be locked when it is saved` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->locked_log
+                                        exp = cut->get_log_handle( )
+                                        msg = `The second lock must be on the fresh log` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->saves_before_lock
+                                        exp = 2
+                                        msg = `The fresh log must be on the database before it is locked` ).
+  ENDMETHOD.
+
+  METHOD given_save_fails_then_no_lock.
+    persistence->fail_next_save( ).
+
+    TRY.
+        cut->save_application_log( ).
+        cl_abap_unit_assert=>fail( `A save the database refuses must raise` ).
+
+      CATCH zcx_cloud_logger_error.
+        cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls
+                                            exp = 0
+                                            msg = `A log that is not on the database must not be locked` ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD given_without_lock_never_asked.
+    DATA(logger) = configured_logger( VALUE #( without_lock = abap_true ) ).
+
+    logger->save_application_log( )->save_application_log( ).
+    logger->free( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->lock_calls + persistence->unlock_calls
+                                        exp = 0
+                                        msg = `without_lock must neither lock nor unlock` ).
+  ENDMETHOD.
+
+  METHOD given_lock_refused_save_kept.
+    persistence->refuse_next_lock( ).
+
+    cut->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->save_calls
+                                        exp = 1
+                                        msg = `The save went well and must not be reported as failed` ).
+    cl_abap_unit_assert=>assert_equals( act = lines( cut->get_internal_errors( ) )
+                                        exp = 1
+                                        msg = `The refused lock must be in the trail` ).
+  ENDMETHOD.
+
+  METHOD given_lock_kept_out_no_save.
+    persistence->refuse_next_lock( ).
+    cut->save_application_log( ).
+    persistence->refuse_next_lock( ).
+
+    TRY.
+        cut->save_application_log( ).
+        cl_abap_unit_assert=>fail( `A log another session holds must not be saved over` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>log_locked
+                                            msg = `The refusal must be reported as log_locked` ).
+        cl_abap_unit_assert=>assert_equals( act = error->log_handle
+                                            exp = cut->get_handle( )
+                                            msg = `The error must name the log` ).
+        cl_abap_unit_assert=>assert_equals( act = persistence->save_calls
+                                            exp = 1
+                                            msg = `Nothing may be written without the lock` ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD given_lock_free_again_then_ok.
+    persistence->refuse_next_lock( ).
+    cut->save_application_log( ).
+
+    cut->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->save_calls
+                                        exp = 2
+                                        msg = `Once the lock is granted the log must be saved` ).
+    cl_abap_unit_assert=>assert_equals( act = persistence->saves_before_lock
+                                        exp = 1
+                                        msg = `The second save must ask for the lock before it writes` ).
+  ENDMETHOD.
+
+  METHOD given_save_before_lock_seen.
+    DATA(loaded_logger) = zcl_cloud_logger=>load_from(
+                              handle        = 'HANDLE_OF_SAVED_LOG'
+                              config        = VALUE #( )
+                              collaborators = VALUE #( system      = system
+                                                       persistence = NEW ltd_racing_persistence( ) ) ).
+    INSERT loaded_logger INTO TABLE registered.
+
+    cl_abap_unit_assert=>assert_equals(
+        act = loaded_logger->get_messages_flat( )
+        exp = VALUE zif_cloud_logger=>flat_messages( ( ltd_racing_persistence=>own_history )
+                                                     ( ltd_racing_persistence=>other_session ) )
+        msg = `The entries must be those the log had when the lock was granted` ).
+  ENDMETHOD.
+
+  METHOD given_items_unreadable_raises.
+    persistence->answer_load_with( persisted_log( ) ).
+    persistence->fail_next_items( ).
+
+    TRY.
+        load_through_spy( ).
+        cl_abap_unit_assert=>fail( `A log whose items cannot be read must raise` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>error_in_loading
+                                            msg = `The failure must be reported as error_in_loading` ).
+        cl_abap_unit_assert=>assert_bound( act = error->previous
+                                           msg = `The original cx_bali_runtime must be chained as previous` ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD when_loaded_then_sy_restored.
+    DATA(of_caller) = message_of_caller( ).
+    persistence->answer_load_with( persisted_log( ) ).
+
+    load_through_spy( ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `Loading a log must put SY-MSG* of the caller back` ).
+  ENDMETHOD.
+
+  METHOD given_load_fails_sy_restored.
+    DATA(of_caller) = message_of_caller( ).
+    persistence->fail_next_load( ).
+
+    TRY.
+        load_through_spy( ).
+        cl_abap_unit_assert=>fail( `A handle the database does not know must raise` ).
+
+      CATCH zcx_cloud_logger_error ##NO_HANDLER.
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `A failed load must put SY-MSG* of the caller back` ).
+  ENDMETHOD.
+
+  METHOD given_create_fails_sy_restored.
+    " MESSAGE ... INTO, get_instance( ), RAISE ... USING MESSAGE in the CATCH
+    DATA(of_caller) = message_of_caller( ).
+
+    TRY.
+        DATA(logger) = NEW zcl_cloud_logger( config        = VALUE #( object = 'Z_DUMMY_WRONG' )
+                                             collaborators = doubles( ) ).
+        logger->free( ).
+        cl_abap_unit_assert=>fail( `An unknown Application Log object must raise` ).
+
+      CATCH zcx_cloud_logger_error ##NO_HANDLER.
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `A failed creation must put SY-MSG* of the caller back` ).
+  ENDMETHOD.
+
+  METHOD when_log_reopened_sy_restored.
+    DATA(logger)    = emergency_logger( ).
+    DATA(of_caller) = message_of_caller( ).
+
+    logger->reset_appl_log( ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `Opening the next emergency log must put SY-MSG* back` ).
+  ENDMETHOD.
+
+  METHOD given_reopen_fails_sy_restored.
+    DATA(logger)    = emergency_logger( ).
+    DATA(of_caller) = message_of_caller( ).
+    persistence->fail_next_open( ).
+
+    logger->reset_appl_log( ).
+
+    cl_abap_unit_assert=>assert_table_contains( line  = of_caller
+                                                table = system->restored_messages
+                                                msg   = `An emergency log that does not open must not cost SY-MSG*` ).
+  ENDMETHOD.
+
+  METHOD given_merge_fails_error_seen.
+    cut->log_string_add( string = `posting failed`
+                         msgty  = 'E' ).
+    DATA(target) = logger_on( NEW ltd_unmergeable_log( ) ).
+
+    target->merge_logs( cut ).
+
+    cl_abap_unit_assert=>assert_true(
+        act = target->log_contains_error( )
+        msg = `An error of the merged logger must stay visible when its items could not be copied` ).
+    cl_abap_unit_assert=>assert_equals( act = lines( target->get_internal_errors( ) )
+                                        exp = 1
+                                        msg = `The refused copy must be in the trail` ).
+  ENDMETHOD.
+
+  METHOD given_no_op_saves_error_kept.
+    DATA(logger) = emergency_logger( ).
+    persistence->fail_next_mirror( ).
+    logger->log_string_add( `this mirror fails` ).
+
+    DO zif_cloud_logger=>c_default_trim_limit TIMES.
+      logger->save_application_log( ).
+    ENDDO.
+
+    DATA(trail) = logger->get_internal_errors( ).
+
+    cl_abap_unit_assert=>assert_true(
+        act = xsdbool( line_exists( trail[ method = `mirror_to_emergency_log` ] ) )
+        msg = `Saves that do nothing on purpose must not evict a real problem from the trail` ).
+    cl_abap_unit_assert=>assert_equals( act = lines( trail )
+                                        exp = 2
+                                        msg = `All no-op saves together must leave one entry` ).
+  ENDMETHOD.
+
+  METHOD when_trail_cleared_no_op_again.
+    DATA(logger) = configured_logger( VALUE #( memory_only = abap_true ) ).
+    logger->save_application_log( )->clear_internal_errors( ).
+
+    logger->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = lines( logger->get_internal_errors( ) )
+                                        exp = 1
+                                        msg = `A cleared trail must tell again that saving is switched off` ).
+  ENDMETHOD.
+
+  METHOD given_omitted_then_no_conflict.
+    DATA(logger) = NEW zcl_cloud_logger(
+        config        = VALUE #( object               = test_object
+                                 subobject            = test_subobject
+                                 ext_number           = 'NOTHING_DEFAULT'
+                                 expiry_date          = '20991231'
+                                 memory_only          = abap_true
+                                 enable_emergency_log = abap_true
+                                 trim_limit           = 7 )
+        collaborators = doubles( ) ).
+    lcl_registry=>enter( logger->registry_entry( ) ).
+    INSERT logger INTO TABLE registered.
+
+    DATA(same) = zcl_cloud_logger=>get_instance( object     = test_object
+                                                 subobject  = test_subobject
+                                                 ext_number = 'NOTHING_DEFAULT' ).
+
+    cl_abap_unit_assert=>assert_equals(
+        act = same
+        exp = logger
+        msg = `A parameter that is left out must not be compared, whatever its default is` ).
+  ENDMETHOD.
+
+  METHOD given_object_only_then_default.
+    DATA(logger) = configured_logger( ).
+
+    DATA(header) = header_of( logger ).
+    cl_abap_unit_assert=>assert_equals(
+        act = header->expiry_date
+        exp = CONV d( ltd_fixed_system=>fixed_date + zif_cloud_logger=>c_default_expiry_days )
+        msg = `Without a retention the default retention must count from today` ).
+    cl_abap_unit_assert=>assert_equals( act = header->keep_until_expiry
+                                        exp = abap_true
+                                        msg = `Housekeeping must keep the log until it expires` ).
+
+    logger->save_application_log( ).
+
+    cl_abap_unit_assert=>assert_equals( act = persistence->save_calls
+                                        exp = 1
+                                        msg = `A logger must save unless it was told not to` ).
+  ENDMETHOD.
+
+  METHOD given_retention_then_in_log.
+    DATA(logger) = configured_logger( VALUE #( retention_days = 30 ) ).
+
+    DATA(header) = header_of( logger ).
+
+    cl_abap_unit_assert=>assert_equals( act = header->expiry_date
+                                        exp = CONV d( ltd_fixed_system=>fixed_date + 30 )
+                                        msg = `The retention must count from the day the log is created` ).
+  ENDMETHOD.
+
+  METHOD given_retention_when_next_day.
+    " A job that runs past midnight and resets per batch
+    DATA(logger) = configured_logger( VALUE #( retention_days = 30 ) ).
+    system->set_date( CONV #( ltd_fixed_system=>fixed_date + 1 ) ).
+
+    logger->reset_appl_log( ).
+
+    DATA(header) = header_of( logger ).
+    cl_abap_unit_assert=>assert_equals( act = header->expiry_date
+                                        exp = CONV d( ltd_fixed_system=>fixed_date + 31 )
+                                        msg = `The log of the next day must be kept as long as the first one` ).
+  ENDMETHOD.
+
+  METHOD given_negative_retention.
+    TRY.
+        configured_logger( VALUE #( retention_days = -1 ) ).
+        cl_abap_unit_assert=>fail( `A negative retention must raise` ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        cl_abap_unit_assert=>assert_equals( act = error->if_t100_message~t100key
+                                            exp = zcx_cloud_logger_error=>invalid_retention
+                                            msg = `The value must be reported as invalid_retention` ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD given_both_expiries_then_date.
+    DATA(logger) = configured_logger( VALUE #( expiry_date    = '20991231'
+                                               retention_days = 30 ) ).
+
+    DATA(header) = header_of( logger ).
+
+    cl_abap_unit_assert=>assert_equals( act = header->expiry_date
+                                        exp = '20991231'
+                                        msg = `A fixed expiry date must win over the retention` ).
+  ENDMETHOD.
+
+  METHOD given_deletable_then_flag_off.
+    DATA(logger) = configured_logger( VALUE #( deletable_before_expiry = abap_true ) ).
+
+    DATA(header) = header_of( logger ).
+
+    cl_abap_unit_assert=>assert_equals( act = header->keep_until_expiry
+                                        exp = abap_false
+                                        msg = `deletable_before_expiry must let housekeeping delete earlier` ).
+  ENDMETHOD.
+
+  METHOD given_no_trim_limit_then_100.
+    DATA(logger) = configured_logger( ).
+    persistence->fail_next_delete( ).
+
+    DO zif_cloud_logger=>c_default_trim_limit + 1 TIMES.
+      logger->reset_appl_log( abap_true ).
+    ENDDO.
+
+    cl_abap_unit_assert=>assert_equals( act = lines( logger->get_internal_errors( ) )
+                                        exp = zif_cloud_logger=>c_default_trim_limit
+                                        msg = `An initial trim_limit must mean the default, not "no trail"` ).
+  ENDMETHOD.
+
 ENDCLASS.
 
 
 CLASS ltc_logger_contract IMPLEMENTATION.
 
   METHOD setup.
-    real = NEW zcl_cloud_logger( object      = 'Z_CLOUD_LOG_SAMPLE'
+    real = NEW zcl_cloud_logger(
+        config        = VALUE #( object      = 'Z_CLOUD_LOG_SAMPLE'
                                  subobject   = 'SETUP'
                                  ext_number  = 'CONTRACT'
-                                 db_save     = abap_false
-                                 system      = NEW ltd_fixed_system( )
-                                 persistence = NEW ltd_persistence_spy( ) ).
+                                 memory_only = abap_true )
+        collaborators = VALUE #( system      = NEW ltd_fixed_system( )
+                                 persistence = NEW ltd_persistence_spy( ) ) ).
     fake = NEW zcl_cloud_logger_fake( ).
     both = VALUE #( ( real ) ( fake ) ).
   ENDMETHOD.
@@ -4329,6 +5373,110 @@ CLASS ltc_logger_contract IMPLEMENTATION.
     ENDLOOP.
 
     assert_same_with( 2 ).
+  ENDMETHOD.
+
+  METHOD when_short_calls_then_same.
+    LOOP AT both INTO DATA(logger).
+      DATA(short) = CAST zif_cloud_log( logger ).
+
+      DATA(chained) = short->error( `error` )->warning( `warning` )->info( `information` )->success( `success` ).
+
+      cl_abap_unit_assert=>assert_equals( act = chained
+                                          exp = short
+                                          msg = `A short call must return the logger for chaining` ).
+      DATA(severities) = VALUE string_table( FOR entry IN logger->get_messages( )
+                                             ( |{ entry-type }| ) ).
+      cl_abap_unit_assert=>assert_equals( act = concat_lines_of( severities )
+                                          exp = `EWIS`
+                                          msg = `Every short call must have the severity of its name` ).
+    ENDLOOP.
+
+    assert_same_with( 4 ).
+  ENDMETHOD.
+
+  METHOD when_nothing_to_do_then_self.
+    " A chain goes on after a call that had nothing to add
+    LOOP AT both INTO DATA(logger).
+      cl_abap_unit_assert=>assert_equals( act = logger->log_bapiret2_table_add( VALUE #( ) )
+                                          exp = logger
+                                          msg = `log_bapiret2_table_add( ) must return the logger for an empty table` ).
+      cl_abap_unit_assert=>assert_equals( act = logger->merge_logs( VALUE #( ) )
+                                          exp = logger
+                                          msg = `merge_logs( ) must return the logger without another logger` ).
+      cl_abap_unit_assert=>assert_equals( act = logger->set_context( `Order 4711` )
+                                          exp = logger
+                                          msg = `set_context( ) must return the logger` ).
+      cl_abap_unit_assert=>assert_equals( act = logger->start_timer( )
+                                          exp = logger
+                                          msg = `start_timer( ) must return the logger` ).
+      cl_abap_unit_assert=>assert_equals( act = logger->stop_timer( )
+                                          exp = logger
+                                          msg = `stop_timer( ) must return the logger` ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD when_displayed_then_viewer_run.
+    LOOP AT both INTO DATA(logger).
+      DATA(viewer) = NEW ltd_viewer_spy( ).
+
+      logger->display( viewer ).
+
+      cl_abap_unit_assert=>assert_equals( act = viewer->shown
+                                          exp = logger
+                                          msg = `display( ) must hand the logger to the viewer` ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD when_trail_cleared_then_empty.
+    DATA(with_trail) = CAST zif_cloud_logger( NEW zcl_cloud_logger(
+        config        = VALUE #( object      = 'Z_CLOUD_LOG_SAMPLE'
+                                 subobject   = 'SETUP'
+                                 ext_number  = 'WITH_TRAIL'
+                                 memory_only = abap_true )
+        collaborators = VALUE #( system      = NEW ltd_fixed_system( )
+                                 persistence = NEW ltd_persistence_spy( ) ) ) ).
+    with_trail->save_application_log( ).
+
+    LOOP AT both INTO DATA(logger).
+      logger->merge_logs( with_trail ).
+      cl_abap_unit_assert=>assert_equals( act = lines( logger->get_internal_errors( ) )
+                                          exp = 1
+                                          msg = `A merge must bring the trail of the other logger along` ).
+
+      DATA(chained) = logger->clear_internal_errors( ).
+
+      cl_abap_unit_assert=>assert_equals( act = chained
+                                          exp = logger
+                                          msg = `clear_internal_errors( ) must return the logger for chaining` ).
+      cl_abap_unit_assert=>assert_initial( act = logger->get_internal_errors( )
+                                           msg = `The trail must be empty after it was cleared` ).
+      cl_abap_unit_assert=>assert_equals( act = logger->clear_context( )
+                                          exp = logger
+                                          msg = `clear_context( ) must return the logger for chaining` ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD given_freed_no_write_accepted.
+    LOOP AT both INTO DATA(logger).
+      logger->free( ).
+
+      cl_abap_unit_assert=>assert_equals( act = refused_writes( logger )
+                                          exp = lth_writing_calls=>all_calls
+                                          msg = `Every writing method must refuse a released instance` ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD refused_writes.
+    DO lth_writing_calls=>all_calls TIMES.
+      TRY.
+          lth_writing_calls=>call( logger = logger
+                                   number = sy-index ).
+
+        CATCH zcx_cloud_logger_error INTO DATA(error).
+          result += COND i( WHEN error->if_t100_message~t100key = zcx_cloud_logger_error=>instance_released
+                            THEN 1 ).
+      ENDTRY.
+    ENDDO.
   ENDMETHOD.
 
   METHOD observed.

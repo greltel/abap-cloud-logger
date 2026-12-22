@@ -13,11 +13,12 @@ time: chaining, an in-memory copy of the log, conversions to BAPIRET2 and RAP me
 sticky context, a stopwatch, and a trail of the problems the logger itself swallowed.
 
 ```abap
-DATA(logger) = zcl_cloud_logger=>get_instance( object    = 'ZMYAPP'
-                                               subobject = 'IMPORT' ).
+DATA(logger) = zcl_cloud_logger=>create( VALUE #( object         = 'ZMYAPP'
+                                                  subobject      = 'IMPORT'
+                                                  retention_days = 30 ) ).
 
+logger->info( `Import started` ).
 logger->set_context( |Order { order_id }|
-  )->log_string_add( `Validation started`
   )->log_bapiret2_table_add( bapiret2_t   = bapi_return
                              min_severity = zif_cloud_logger=>c_message_type-warning
   )->log_exception_add( import_error
@@ -49,11 +50,13 @@ returns the `if_bali_log` object). What it adds:
 | You want to | With `cl_bali_log` alone | With ABAP Cloud Logger |
 |---|---|---|
 | Share one log across classes of a process | pass the handle around | `get_instance( )` returns the same instance for the same object / subobject / external id |
-| Log a string, a T100 message, `sy-msg*`, an exception, a BAPIRET2 table, any data as JSON | one setter class each, no filtering | one `log_*` method each, chainable, BAPIRET2 severity filter |
+| Log a line of text with a severity | create a setter, add the item | `error( )`, `warning( )`, `info( )`, `success( )` |
+| Log a T100 message, `sy-msg*`, an exception, a BAPIRET2 table, any data as JSON | one setter class each, no filtering | one `log_*` method each, chainable, BAPIRET2 severity filter |
 | Read back what was logged | `get_all_items( )` and unpack setters | `get_messages( )`, `get_messages_flat( )`, `get_messages_as_bapiret2( )`, `get_messages_rap( )` |
 | Ask "did anything fail?" | loop over items | `log_contains_error( )`, `get_message_count( 'E' )`, `search_message( )` |
 | Tag entries with the document being processed | build the text yourself | `set_context( )` / `clear_context( )` |
-| Know that a save or a mirror silently failed | you don't | `get_internal_errors( )` |
+| Know that a mirror or a delete silently failed | you don't | `get_internal_errors( )` |
+| Keep two sessions from overwriting each other's entries | call `enqueue( )` and `dequeue( )` in the right places | done by the logger, `log_locked` for the second one |
 | Unit-test the code that logs | mock `if_bali_log` | mock the small `zif_cloud_logger` interface |
 
 ## Requirements
@@ -86,7 +89,38 @@ console without persisting anything.
 Every `log_*` method returns the logger, so calls chain. Every writing method raises
 `zcx_cloud_logger_error`; wrap the logging block once instead of every call.
 
-### Get an instance
+### Create a logger
+
+There are two ways to a logger. `create( )` gives you one that is yours: you pass it to the
+classes that have to log, and nobody else can free it, reset it or write to it.
+`get_instance( )` shares one logger per object / subobject / external id within the session,
+for classes that must write to the same log and do not know each other.
+
+```abap
+DATA(logger) = zcl_cloud_logger=>create( VALUE #(
+    object         = 'ZMYAPP'               " Application Log object, the only required field
+    subobject      = 'IMPORT'
+    ext_number     = |{ run_id }|
+    retention_days = 30 ) ).
+```
+
+`create( )` returns `zif_cloud_log`: everything `zif_cloud_logger` offers plus the short
+calls `error( )`, `warning( )`, `info( )` and `success( )`. It can be passed wherever a
+`zif_cloud_logger` is expected. An initial field of the configuration means the default:
+
+| Field | Meaning | Initial means |
+|---|---|---|
+| `object`, `subobject`, `ext_number` | header of the Application Log | `object` is required (`object_required`) |
+| `retention_days` | days the log is kept, counted from the day it is created, also after a reset | 5 days; negative raises `invalid_retention` |
+| `expiry_date` | fixed expiry date; when it is filled, `retention_days` is not used | `retention_days` decides |
+| `deletable_before_expiry` | housekeeping may delete the log before it expires | keep until expiry |
+| `memory_only` | nothing is persisted, `save_application_log( )` does nothing | saves |
+| `without_lock` | the log is not locked against other sessions (see [Save](#save)) | locks |
+| `enable_emergency_log` | every entry is mirrored into a second log (see [Emergency log](#emergency-log)) | no mirror |
+| `trim_limit` | most entries of the [internal error trail](#internal-error-trail) | 100; negative raises `invalid_trim_limit` |
+| `without_trail` | no internal error trail | trail |
+
+### Share a logger by key
 
 ```abap
 DATA(logger) = zcl_cloud_logger=>get_instance(
@@ -94,7 +128,7 @@ DATA(logger) = zcl_cloud_logger=>get_instance(
     subobject            = 'IMPORT'
     ext_number           = |{ run_id }|      " part of the instance key
     db_save              = abap_true         " abap_false: save_application_log( ) is a no-op
-    expiry_date          = CONV #( cl_abap_context_info=>get_system_date( ) + 30 )
+    expiry_date          = keep_until        " the same date on every call for this key
     enable_emergency_log = abap_false        " abap_true mirrors every entry into a second log (see below)
     trim_limit           = 100 ).            " cap of the internal error trail
 ```
@@ -103,6 +137,11 @@ The same object / subobject / external id always returns the same instance. Supp
 different `db_save`, `expiry_date`, `trim_limit` or `enable_emergency_log` for an existing
 instance raises `config_mismatch`; omitting a parameter means "no preference". A negative
 `trim_limit` raises `invalid_trim_limit`, whether or not the key is in use.
+
+Do not compute `expiry_date` from today in every call: in a job that runs past midnight the
+date changes, and the next call is a `config_mismatch`. Pass a date you determined once,
+pass it only in the call that creates the logger, or use `create( )` with `retention_days`.
+Loggers from `create( )` are not known to `get_instance( )`, also with the same key.
 
 ### Emergency log
 
@@ -134,6 +173,9 @@ counts in that log differ from `get_message_count( )`.
 ### Add entries
 
 ```abap
+logger->error( `Failed` ).                                               " zif_cloud_log only
+logger->info( `Import started` )->success( `Order 4711 created` ).
+
 logger->log_string_add( `Free text` ).                                   " default severity W
 logger->log_string_add( string = `Failed`  msgty = zif_cloud_logger=>c_message_type-error ).
 
@@ -153,6 +195,9 @@ logger->log_bapiret2_table_add( bapiret2_t   = bapiret2_table
 
 logger->log_data_add( any_structure_or_table ).                          " serialized to JSON via XCO
 ```
+
+The four short calls belong to `zif_cloud_log`, which `create( )` returns. In a chain they
+come first: every other method returns `zif_cloud_logger`, which does not have them.
 
 Initial structures and unbound exceptions are ignored, so chains do not need guards.
 A message without message class (`log_message_add`, `log_syst_add`) is no T100 message: its
@@ -192,6 +237,7 @@ is given.
 **Text length:** the Application Log stores free text (`log_string_add`, `log_data_add`)
 up to 200 characters, and the `[context] ` prefix counts. Longer texts are cut in the
 persisted log only; `get_messages( )` and `get_messages_flat( )` always return the full text.
+A context of 197 characters or more leaves no room for the text in the persisted log.
 
 ### Sticky context
 
@@ -257,7 +303,8 @@ ENDMETHOD.
 T100 messages, and exceptions that carry a T100 key, keep their own message. Free text and
 exceptions without T100 key are wrapped in message `Z_CLOUD_LOGGER 001` (four 50-character
 placeholders, 200 characters in total; a blank that would end a placeholder opens the next
-one instead, so word breaks survive). The messages carry no key: you bind `%tky` and
+one instead, so word breaks survive, and a long text may lose up to three characters more
+at its end). The messages carry no key: you bind `%tky` and
 `%element` yourself.
 
 **Logging RAP messages.** The other direction, the messages an EML statement returns in
@@ -304,8 +351,8 @@ A default-connection save is a database change, so it belongs in the save phase,
 validation or determination. When the log has to survive a rollback — the request failed and
 that is exactly what you want to see — save with `use_2nd_db_connection = abap_true`: the
 Application Log then commits on a connection of its own, which is allowed inside the LUW.
-One logger per document (`ext_number`) without `free( )` keeps every instance registered for
-the rest of the session.
+One logger per document (`ext_number`) without `free( )` keeps every instance registered,
+and its saved log locked, for the rest of the session.
 
 ### Save
 
@@ -316,14 +363,32 @@ COMMIT WORK.
 
 The caller owns the commit. Where `COMMIT WORK` is not allowed (RAP), use
 `save_application_log( use_2nd_db_connection = abap_true )`, which lets `cl_bali_log_db`
-commit on its own connection. With `db_save = abap_false` the call does nothing and is
-recorded in the internal error trail.
+commit on its own connection. With `db_save = abap_false` (or `memory_only`) the call does
+nothing, and the internal error trail says so once.
+
+**Lock.** From its first save on the log is locked for the session, until `free( )`, until
+`reset_appl_log( )` replaces it, or until the session ends. Without the lock another session
+could `load( )` the log and add to it, and the next save of this logger would replace those
+entries; the Application Log itself does not check. With it, the other session gets
+`log_locked`. What follows from that:
+
+* Call `free( )` when you are done, **after** the commit: `save_application_log( )`,
+  `COMMIT WORK`, `free( )`. Before the commit another session would still load the old state.
+* A job that hands its log over to another session (a follow-up job, a parallel task) must
+  `free( )` it first.
+* Many saved loggers that are never freed hold as many locks until the session ends.
+* If the lock is refused after the first save, the save stands and the internal error trail
+  says so. The next save asks for the lock again and raises `log_locked`, without writing,
+  as long as another session holds it. That can happen with `use_2nd_db_connection`, where
+  the log is visible to others a moment before it is locked.
+* `without_lock = abap_true` in the configuration of `create( )` switches the lock off, for
+  callers that make sure of one writer at a time themselves.
 
 Good to know:
 
-* Logs are saved with *keep until expiry*: housekeeping leaves them alone until
-  `expiry_date` (default: today + 5 days), so choose a far-future expiry date with that in
-  mind. SAP documents the flag as "it is not allowed to delete the log before the expiry
+* Logs are saved with *keep until expiry*, unless `deletable_before_expiry` is set:
+  housekeeping leaves them alone until they expire (default: today + 5 days), so choose a
+  far-future expiry date with that in mind. SAP documents the flag as "it is not allowed to delete the log before the expiry
   date"; on S/4HANA 2023 FPS03 `reset_appl_log( abap_true )` nevertheless deleted a saved log
   before its expiry date (checked in SLG1). If your system refuses the delete, the refusal
   is in the internal error trail.
@@ -364,7 +429,10 @@ that is still held by a live logger in the session — same handle or same key �
 negative `trim_limit` raises `invalid_trim_limit` before the database is read.
 
 `load( )` locks the log for the session, until `free( )`, until `reset_appl_log( )` replaces
-it, or until the session ends. Another session that loads the same log gets `log_locked`;
+it, or until the session ends. The lock is taken before the entries are read, so what
+another session saved last is part of the history. A log that another session holds —
+because it loaded the log, or because it created and saved it and still writes to it —
+raises `log_locked`;
 `previous` names the user who holds it. Without the lock both sessions save successfully,
 and the later save replaces the entries the earlier one added (measured on S/4HANA 2025
 FPS01). The Application Log does not check the lock when it saves, so the lock protects
@@ -389,7 +457,7 @@ logger->reset_appl_log( abap_true ).           " also delete the persisted log
 
 logger->merge_logs( other_logger ).            " copies entries and trail, other stays unchanged
 
-logger->free( ).                               " deregisters; any further write raises instance_released
+logger->free( ).                               " deregisters, unlocks; any further write raises instance_released
 ```
 
 * `reset_appl_log( )` creates the fresh log first. If that fails, the old log is untouched,
@@ -398,13 +466,15 @@ logger->free( ).                               " deregisters; any further write 
   reset.
 * `merge_logs( )` once per source: nothing is de-duplicated, a second merge of the same
   logger appends its entries again. Merging a fake or a released logger copies the internal
-  entries only — there are no Application Log items to copy.
-* `free( )` deletes nothing from the database.
+  entries only — there are no Application Log items to copy. The same happens when the
+  Application Log refuses the items: `log_contains_error( )` still sees the merged errors,
+  and the refusal is in the internal error trail.
+* `free( )` deletes nothing from the database. Call it after the commit that follows a save.
 
 ### Internal error trail
 
-Problems the logger swallows on purpose (failed emergency mirror, no-op save, unresolvable
-message text, failed delete during reset) are not lost:
+Problems the logger swallows on purpose (failed emergency mirror, unresolvable message text,
+refused lock after a save, failed delete during reset) are not lost:
 
 ```abap
 LOOP AT logger->get_internal_errors( ) INTO DATA(problem).
@@ -414,7 +484,9 @@ logger->clear_internal_errors( ).
 ```
 
 The trail is capped at `trim_limit` entries (default 100, oldest evicted first);
-`trim_limit = 0` switches the trail off.
+`trim_limit = 0` in `get_instance( )` and `load( )`, or `without_trail` in `create( )`,
+switches the trail off. A save of a logger that does not persist leaves one entry in total,
+not one per call, so it cannot push real problems out.
 
 ### High volume
 
@@ -455,7 +527,8 @@ that keep hundreds of thousands of entries alive at once.
 
 | Group | Methods |
 |---|---|
-| Instance | `zcl_cloud_logger=>get_instance( )`, `zcl_cloud_logger=>load( handle )`, `free( )`, `reset_appl_log( )`, `merge_logs( )` |
+| Instance | `zcl_cloud_logger=>create( config )`, `zcl_cloud_logger=>get_instance( )`, `zcl_cloud_logger=>load( handle )`, `free( )`, `reset_appl_log( )`, `merge_logs( )` |
+| Short calls (`zif_cloud_log`) | `error`, `warning`, `info`, `success` |
 | Add | `log_string_add`, `log_message_add`, `log_syst_add`, `log_exception_add`, `log_bapiret2_structure_add`, `log_bapiret2_table_add`, `log_data_add` |
 | Context / timer | `set_context`, `clear_context`, `start_timer`, `stop_timer` |
 | Query | `log_is_empty`, `log_contains_messages`, `log_contains_error`, `log_contains_warning`, `get_message_count`, `search_message` |
@@ -463,7 +536,7 @@ that keep hundreds of thousands of entries alive at once.
 | RAP messages in | `zcx_cloud_logger_message=>symsg_from_message( )`, then `log_message_add` |
 | Persist / show | `save_application_log`, `display( viewer )` |
 | Diagnostics | `get_internal_errors`, `clear_internal_errors`, `zif_cloud_logger=>c_version` |
-| Testing | `zcl_cloud_logger_fake` — in-memory implementation of the interface for consumer tests |
+| Testing | `zcl_cloud_logger_fake` — in-memory implementation of both interfaces for consumer tests |
 
 Every public method is documented with ABAP Doc; hover in ADT for parameters and behaviour.
 
@@ -476,7 +549,8 @@ the class constants:
 |---|---|---|
 | `error_in_creation` | 003 | `cl_bali_log` refused to create the log or header (e.g. unknown log object) |
 | `object_required` | 006 | no Application Log object was passed |
-| `invalid_trim_limit` | 008 | negative `trim_limit`, in `get_instance( )` and `load( )` |
+| `invalid_trim_limit` | 008 | negative `trim_limit`, in `create( )`, `get_instance( )` and `load( )` |
+| `invalid_retention` | 013 | negative `retention_days` in `create( )` |
 | `config_mismatch` | 007 | an instance with the same key exists with different settings |
 | `error_in_logging` | 004 | the Application Log rejected an entry (for a BAPIRET2 table: the first rejected row, raised after all rows) |
 | `error_release` | 002 | `cl_bali_log_db` could not save the log |
@@ -484,7 +558,7 @@ the class constants:
 | `instance_released` | 009 | writing method called after `free( )` |
 | `error_in_loading` | 010 | `load( )` found no log for the handle (`log_handle` names it) |
 | `already_active` | 011 | `load( )` for a log still held by a live logger in this session (same handle or key) |
-| `log_locked` | 012 | `load( )` for a log that another session holds locked (`log_handle` names it, `previous` the holder) |
+| `log_locked` | 012 | `load( )` for a log that another session holds locked, or a further `save_application_log( )` of such a log (`log_handle` names it, `previous` the holder) |
 
 The original `cx_bali_runtime` / XCO exception is chained in `previous`, and `log_object`
 names the Application Log object concerned; the message texts show it as `&1`.
@@ -501,18 +575,18 @@ names the Application Log object concerned; the message texts show it as `&1`.
 
 ## Testing code that uses the logger
 
-Depend on `zif_cloud_logger`, not on the class, and inject it:
+Depend on `zif_cloud_log` (or `zif_cloud_logger`), not on the class, and inject it:
 
 ```abap
 CLASS zcl_import DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PUBLIC SECTION.
-    METHODS constructor IMPORTING logger TYPE REF TO zif_cloud_logger OPTIONAL.
+    METHODS constructor IMPORTING logger TYPE REF TO zif_cloud_log.
   ...
 ENDCLASS.
 ```
 
-In the test, inject `zcl_cloud_logger_fake`: an in-memory implementation of the whole
-interface that never writes an Application Log. Fluent methods return the fake, the query
+In the test, inject `zcl_cloud_logger_fake`: an in-memory implementation of both
+interfaces that never writes an Application Log. Fluent methods return the fake, the query
 methods work on what was logged, saves and resets are counted, and the released-instance
 contract is mimicked.
 
@@ -545,9 +619,17 @@ for the two internal seams (`zif_cloud_logger_system`, `zif_cloud_logger_persist
 
 ## Design
 
-* **Multiton.** One instance per object / subobject / external id, created lazily by
-  `get_instance( )`, removed by `free( )`. A released instance is dead: writes raise
-  `instance_released`, queries return empty results.
+* **Owned or shared.** `create( )` hands out a logger that belongs to its caller.
+  `get_instance( )` is a multiton: one instance per object / subobject / external id, created
+  lazily, kept in a registry of its own (`lcl_registry`), removed by `free( )`. A released
+  instance is dead: writes raise `instance_released`, queries return empty results.
+* **One configuration, one way in.** All three factory methods build a logger from the same
+  structure, `zif_cloud_log=>configuration`. Every `log_*` method turns its input into a
+  draft and hands it to one private method, which writes the Application Log item, the
+  internal entry and the emergency mirror and puts `SY-MSG*` back.
+* **One writer per log.** The log is locked from the first save, or before `load( )` reads
+  its entries. The lock comes after the first save, not before: until then no other session
+  can know the log.
 * **Two seams.** All environment access (date, time, time stamp, user, `sy-msg*`) goes
   through `zif_cloud_logger_system`; all database access — saving, loading, deleting and the
   emergency log — through `zif_cloud_logger_persistence`. Production defaults are injected
@@ -558,8 +640,9 @@ for the two internal seams (`zif_cloud_logger_system`, `zif_cloud_logger_persist
   exceptions, the flat and BAPIRET2 renderings and the search comparison live in
   `zcl_cloud_logger_conversion`, pure functions used by the logger and by the fake.
 * **Never bring the caller down.** Problems inside the logger (emergency mirror, text
-  resolution, no-op save, delete during reset) are recorded in the internal error trail
-  instead of raised. Problems in the Application Log API itself are raised, wrapped.
+  resolution, a lock refused after a save, delete during reset) are recorded in the internal
+  error trail instead of raised. Problems in the Application Log API itself are raised,
+  wrapped.
 * **Strategy for output.** The logger knows nothing about UIs; viewers implement
   `zif_cloud_logger_viewer`.
 * **Clean ABAP.** No Hungarian notation, final classes, ≤ 3 parameters where the API
