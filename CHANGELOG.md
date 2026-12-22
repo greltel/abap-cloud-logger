@@ -7,9 +7,20 @@ runtime as `zif_cloud_logger=>c_version`.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-22
+
 A second way to a logger, `create( )`, with short calls per severity, six bug fixes after an
 audit of 2.6.0, each confirmed by a test, and one common path for every entry inside the
 class. No signature of `zif_cloud_logger`, `get_instance( )` or `load( )` changed.
+
+**Check when upgrading:** a log is now locked for its session from the first save on. A
+session that hands its log over to another one has to commit and `free( )` it first.
+
+Verified on S/4HANA 2025 FPS01: ABAP Unit green in ADT (350 tests), ATC variant
+`ABAP_CLOUD_READINESS` without findings, and a system check with two sessions: `load( )` is
+refused for a log its creator still holds and for a log another session has loaded, `load( )`
+reads all entries after it took the lock, and `SY-MSG*` survives a failed `get_instance( )`
+and `load( )`. Not run on S/4HANA 2023 FPS03 for this release.
 
 ### Added
 - `zcl_cloud_logger=>create( config )` returns a logger that belongs to its caller: it is
@@ -21,7 +32,7 @@ class. No signature of `zif_cloud_logger`, `get_instance( )` or `load( )` change
 - New interface `zif_cloud_log`: everything of `zif_cloud_logger` plus the short calls
   `error( )`, `warning( )`, `info( )` and `success( )`. `create( )` returns it,
   `zcl_cloud_logger_fake` implements it, and it can be passed wherever a `zif_cloud_logger`
-  is expected.
+  is expected. It is released with contract C1, like the other public objects.
 - `zcx_cloud_logger_error` has a new textid `invalid_retention` (message 013) for negative
   `retention_days`.
 

@@ -1,6 +1,6 @@
 # ABAP Cloud Logger
 
-[![Version](https://img.shields.io/badge/version-2.6.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.7.0-blue)](CHANGELOG.md)
 [![Tests](https://github.com/greltel/abap-cloud-logger/actions/workflows/ci.yml/badge.svg)](https://github.com/greltel/abap-cloud-logger/actions/workflows/ci.yml)
 [![ABAP Cloud](https://img.shields.io/badge/ABAP-Cloud%20Ready-green)](https://abaplint.app/stats/greltel/abap-cloud-logger/object_classifications)
 [![Code Statistics](https://img.shields.io/badge/CodeStatistics-abaplint-blue)](https://abaplint.app/stats/greltel/abap-cloud-logger)
@@ -675,8 +675,8 @@ checklist.
 
 | Check | Result | Where |
 |---|---|---|
-| ABAP Unit | 301 tests, all green | ADT on S/4HANA 2025 FPS01, 2026-12-21; off-stack on every commit (all 301, none skipped) |
-| ATC, variant `ABAP_CLOUD_READINESS` | 0 findings | ADT on S/4HANA 2025 FPS01, 2026-12-21 |
+| ABAP Unit | 350 tests, all green | ADT on S/4HANA 2025 FPS01, 2026-12-22; off-stack on every commit (all 350, none skipped) |
+| ATC, variant `ABAP_CLOUD_READINESS` | 0 findings | ADT on S/4HANA 2025 FPS01, 2026-12-22 |
 | ATC, variant `S4HANA_READINESS_2023` | 0 findings | ADT on S/4HANA 2023 FPS03, 2026-09-16 |
 | abaplint, 178 rules, language version Cloud, API snapshot `steampunk-2305-api` | 0 findings | [GitHub Actions](https://github.com/greltel/abap-cloud-logger/actions/workflows/ci.yml) |
 
@@ -684,7 +684,7 @@ Verified on:
 
 | System | Status |
 |---|---|
-| SAP S/4HANA 2025 FPS01, ABAP for Cloud Development | verified with 2.6.0: ABAP Unit, ATC, and a system check of an exception chain in the Application Log and in the emergency log; with 2.5.0 also `SY-MSG*` and two sessions writing one log |
+| SAP S/4HANA 2025 FPS01, ABAP for Cloud Development | verified with 2.7.0: ABAP Unit, ATC, and a system check of the locks between two sessions, the load order and `SY-MSG*`; with 2.6.0 also an exception chain in the Application Log and in the emergency log |
 | SAP S/4HANA 2023 FPS03 on-premise, ABAP for Cloud Development | verified up to 2.4.1 |
 | SAP BTP ABAP Environment | not yet verified — a pull and an ABAP Unit run on a BTP system would be a welcome contribution ([issue template](.github/ISSUE_TEMPLATE/bug_report.yml)) |
 | SAP S/4HANA Cloud Public Edition | not yet verified |
