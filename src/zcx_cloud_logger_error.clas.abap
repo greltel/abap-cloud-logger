@@ -104,8 +104,8 @@ CLASS zcx_cloud_logger_error DEFINITION
         attr4 TYPE scx_attrname VALUE '',
       END OF already_active.
     CONSTANTS:
-      "! A loaded log could not be locked, typically because another session
-      "! holds the lock; <em>previous</em> names the holder
+      "! A log could not be locked, typically because another session holds the
+      "! lock; <em>previous</em> names the holder
       BEGIN OF log_locked,
         msgid TYPE symsgid VALUE 'Z_CLOUD_LOGGER',
         msgno TYPE symsgno VALUE '012',
@@ -114,6 +114,16 @@ CLASS zcx_cloud_logger_error DEFINITION
         attr3 TYPE scx_attrname VALUE '',
         attr4 TYPE scx_attrname VALUE '',
       END OF log_locked.
+    CONSTANTS:
+      "! retention_days must be zero or positive
+      BEGIN OF invalid_retention,
+        msgid TYPE symsgid VALUE 'Z_CLOUD_LOGGER',
+        msgno TYPE symsgno VALUE '013',
+        attr1 TYPE scx_attrname VALUE '',
+        attr2 TYPE scx_attrname VALUE '',
+        attr3 TYPE scx_attrname VALUE '',
+        attr4 TYPE scx_attrname VALUE '',
+      END OF invalid_retention.
     CONSTANTS:
       "! The instance was released with free( ) and must not be used any more
       BEGIN OF instance_released,
@@ -127,7 +137,7 @@ CLASS zcx_cloud_logger_error DEFINITION
 
     "! Application Log object the failing logger belongs to (may be initial)
     DATA log_object TYPE cl_bali_header_setter=>ty_object READ-ONLY.
-    "! Application Log handle concerned, for load failures (may be initial)
+    "! Application Log handle concerned, for load and lock failures (may be initial)
     DATA log_handle TYPE balloghndl READ-ONLY.
 
     "! @parameter textid     | One of the T100 keys declared above
@@ -139,6 +149,8 @@ CLASS zcx_cloud_logger_error DEFINITION
                 !previous  LIKE previous OPTIONAL
                 log_object TYPE cl_bali_header_setter=>ty_object OPTIONAL
                 log_handle TYPE balloghndl OPTIONAL.
+
+  PRIVATE SECTION.
 
 ENDCLASS.
 

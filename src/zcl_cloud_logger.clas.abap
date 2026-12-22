@@ -1,7 +1,9 @@
 "! <p class="shorttext synchronized" lang="en">Cloud Logger Main</p>
-"! Multiton implementation of {@link zif_cloud_logger} on top of
-"! {@link cl_bali_log}. Instances are shared per object / subobject /
-"! external id and obtained through {@link zcl_cloud_logger.METH:get_instance}.
+"! Implementation of {@link zif_cloud_logger} and {@link zif_cloud_log} on top of
+"! {@link cl_bali_log}. {@link zcl_cloud_logger.METH:get_instance} shares one
+"! instance per object / subobject / external id within the session,
+"! {@link zcl_cloud_logger.METH:create} hands out a logger that belongs to its
+"! caller alone.
 "! Environment and database access go through {@link zif_cloud_logger_system}
 "! and {@link zif_cloud_logger_persistence}, so the class is unit-testable
 "! without a clock or a database. Severities, free text, exception keys and
@@ -14,6 +16,7 @@ CLASS zcl_cloud_logger DEFINITION
 
   PUBLIC SECTION.
     INTERFACES zif_cloud_logger.
+    INTERFACES zif_cloud_log.
 
     ALIASES clear_internal_errors        FOR zif_cloud_logger~clear_internal_errors.
     ALIASES get_internal_errors          FOR zif_cloud_logger~get_internal_errors.
@@ -51,6 +54,16 @@ CLASS zcl_cloud_logger DEFINITION
     ALIASES log_messages_type            FOR zif_cloud_logger~log_messages.
     ALIASES rap_messages                 FOR zif_cloud_logger~rap_messages.
 
+    TYPES:
+      "! What a logger needs from outside; the factory methods hand in the
+      "! production objects, tests hand in doubles
+      BEGIN OF collaborators,
+        "! Date, time, user and SY-MSG*
+        system      TYPE REF TO zif_cloud_logger_system,
+        "! Database access, the emergency log included
+        persistence TYPE REF TO zif_cloud_logger_persistence,
+      END OF collaborators.
+
     "! <p class="shorttext synchronized" lang="en">Get or create the multiton logger instance</p>
     "!
     "! <p>Clean ABAP rule #2366: this factory intentionally exposes &gt; 3 optional
@@ -67,7 +80,10 @@ CLASS zcl_cloud_logger DEFINITION
     "! @parameter subobject              | Application Log subobject
     "! @parameter ext_number             | External ID; also part of the multiton key
     "! @parameter db_save                | abap_true persists on save_application_log; abap_false makes save a no-op
-    "! @parameter expiry_date            | Log expiry date (default = today + c_default_expiry_days)
+    "! @parameter expiry_date            | Log expiry date (default = today + c_default_expiry_days). Pass the
+    "!                                     same date on every call for a key: a date computed from today
+    "!                                     changes at midnight and is a config conflict then. For a
+    "!                                     retention in days use {@link zcl_cloud_logger.METH:create}
     "! @parameter trim_limit             | Max trail entries, FIFO (default 100; 0 = no trail; negative raises,
     "!                                     also when the key is already in use)
     "! @parameter result                 | Shared logger for the object / subobject / ext_number key
@@ -82,6 +98,26 @@ CLASS zcl_cloud_logger DEFINITION
                 expiry_date          TYPE xsddate_d                             OPTIONAL
                 trim_limit           TYPE i DEFAULT zif_cloud_logger=>c_default_trim_limit
       RETURNING VALUE(result)        TYPE REF TO zif_cloud_logger
+      RAISING   zcx_cloud_logger_error.
+
+    "! <p class="shorttext synchronized" lang="en">Create a logger that belongs to the caller</p>
+    "!
+    "! <p>The logger is not shared: every call creates a new one, also for the same
+    "! object, subobject and external id, and <em>get_instance( )</em> does not
+    "! know it. Nobody else can free it, reset it or write to it. The caller
+    "! passes it on to whoever has to log, and calls <em>free( )</em> at the end.</p>
+    "!
+    "! <p>An initial field of the configuration means the default, so
+    "! <em>VALUE #( object = 'ZMYAPP' retention_days = 30 )</em> is complete.</p>
+    "!
+    "! @parameter config                 | Configuration, see {@link zif_cloud_log}
+    "! @parameter result                 | New logger, owned by the caller
+    "! @raising   zcx_cloud_logger_error | No object (object_required), negative trim_limit or
+    "!                                     retention_days (invalid_trim_limit, invalid_retention),
+    "!                                     or creation failure
+    CLASS-METHODS create
+      IMPORTING config        TYPE zif_cloud_log=>configuration
+      RETURNING VALUE(result) TYPE REF TO zif_cloud_log
       RAISING   zcx_cloud_logger_error.
 
     "! <p class="shorttext synchronized" lang="en">Attach to a persisted Application Log</p>
@@ -100,8 +136,10 @@ CLASS zcl_cloud_logger DEFINITION
     "! display authorization for the log object (S_APPL_LOG, activity 03).</p>
     "!
     "! <p>By default the log is locked for this session, until <em>free( )</em>, until
-    "! <em>reset_appl_log( )</em> replaces it, or until the session ends. A log that
-    "! another session holds raises <em>log_locked</em>. Without the lock, two
+    "! <em>reset_appl_log( )</em> replaces it, or until the session ends. The lock
+    "! is taken before the items are read, so the logger knows everything that was
+    "! saved. A log that another session holds raises <em>log_locked</em>; a logger
+    "! that created its log holds it from the first save on. Without the lock, two
     "! sessions that load the same log both save successfully, and the later save
     "! replaces the entries of the earlier one. The Application Log does not check
     "! the lock when it saves: only loggers that take it are kept apart.</p>
@@ -125,35 +163,18 @@ CLASS zcl_cloud_logger DEFINITION
     "! <p class="shorttext synchronized" lang="en">Initialize a logger instance</p>
     "!
     "! <p>Public so that CREATE PRIVATE governs instantiation instead of the
-    "! constructor's visibility (Clean ABAP). Mirrors get_instance and shares its
-    "! documented rule #2366 deviation. The two collaborators are optional with
-    "! production defaults: the multiton factory stays unchanged while tests
-    "! (local friends) inject doubles.</p>
+    "! constructor's visibility (Clean ABAP). Production code goes through the
+    "! factory methods; tests (local friends) inject doubles.</p>
     "!
-    "! @parameter enable_emergency_log   | abap_true mirrors entries via the persistence's emergency log
-    "! @parameter object                 | Application Log object (BAL); always required - the
-    "!                                     Application Log accepts no header without it
-    "! @parameter subobject              | Application Log subobject
-    "! @parameter ext_number             | External ID for the log
-    "! @parameter db_save                | abap_true persists on save_application_log
-    "! @parameter expiry_date            | Log expiry date (default = today + c_default_expiry_days)
-    "! @parameter trim_limit             | Max internal-error trail entries (FIFO)
-    "! @parameter system                 | Environment access; defaults to {@link zcl_cloud_logger_system}
-    "! @parameter persistence            | Database access; defaults to {@link zcl_cloud_logger_persistence}
+    "! @parameter config                 | Configuration, see {@link zif_cloud_log}
+    "! @parameter collaborators          | System and database access, both required
     "! @parameter loaded_log             | A log read back from the database: the instance attaches to
     "!                                     it instead of creating a new Application Log (see load)
     "! @raising   zcx_cloud_logger_error | Invalid configuration or creation failure
     METHODS constructor
-      IMPORTING enable_emergency_log TYPE abap_boolean                          DEFAULT abap_false
-                !object              TYPE cl_bali_header_setter=>ty_object      OPTIONAL
-                subobject            TYPE cl_bali_header_setter=>ty_subobject   OPTIONAL
-                ext_number           TYPE cl_bali_header_setter=>ty_external_id OPTIONAL
-                db_save              TYPE abap_boolean                          DEFAULT abap_true
-                expiry_date          TYPE xsddate_d                             OPTIONAL
-                trim_limit           TYPE i DEFAULT zif_cloud_logger=>c_default_trim_limit
-                !system              TYPE REF TO zif_cloud_logger_system        OPTIONAL
-                persistence          TYPE REF TO zif_cloud_logger_persistence   OPTIONAL
-                loaded_log           TYPE zif_cloud_logger_persistence=>loaded_log OPTIONAL
+      IMPORTING config        TYPE zif_cloud_log=>configuration
+                collaborators TYPE collaborators
+                loaded_log    TYPE zif_cloud_logger_persistence=>loaded_log OPTIONAL
       RAISING   zcx_cloud_logger_error.
 
   PRIVATE SECTION.
@@ -164,54 +185,114 @@ CLASS zcl_cloud_logger DEFINITION
       END OF severity_count.
     TYPES severity_counts TYPE HASHED TABLE OF severity_count WITH UNIQUE KEY type.
 
+    TYPES:
+      " One entry on its way into the log, as the log_* methods hand it to write_entry( )
+      BEGIN OF draft,
+        " Severity; for a T100 message and an exception with T100 key also key and variables
+        symsg       TYPE symsg,
+        " The free text; for a T100 message the text to take when it cannot be resolved
+        text        TYPE string,
+        " Bound for an exception only
+        exception   TYPE REF TO cx_root,
+        " An exception that another one was raised with: XCO writes it to the
+        " emergency log together with that one
+        is_previous TYPE abap_boolean,
+      END OF draft.
+
     CONSTANTS seconds_per_day   TYPE i VALUE 86400.
     " YYYYMMDDhhmmss DIV / MOD this value separates the date from the time part
     CONSTANTS time_part_divisor TYPE i VALUE 1000000.
 
-    CLASS-DATA logger_instances TYPE logger_instances_type.
-
-    DATA trim_limit           TYPE i.
-    DATA user_name            TYPE syuname.
-    DATA log_handle           TYPE REF TO if_bali_log.
-    DATA log_messages         TYPE log_messages_type.
+    DATA config             TYPE zif_cloud_log=>configuration.
+    DATA system             TYPE REF TO zif_cloud_logger_system.
+    DATA persistence        TYPE REF TO zif_cloud_logger_persistence.
+    DATA user_name          TYPE syuname.
+    DATA log_handle         TYPE REF TO if_bali_log.
+    " Expiry date of the Application Log this instance holds right now
+    DATA effective_expiry   TYPE d.
+    DATA log_messages       TYPE log_messages_type.
     " Entries per severity, kept in step with log_messages so the queries need no scan
-    DATA counts               TYPE severity_counts.
-    DATA internal_errors      TYPE zif_cloud_logger=>internal_errors.
-    DATA db_save              TYPE abap_boolean.
-    DATA object               TYPE cl_bali_header_setter=>ty_object.
-    DATA subobject            TYPE cl_bali_header_setter=>ty_subobject.
-    DATA ext_number           TYPE cl_bali_header_setter=>ty_external_id.
-    DATA expiry_date          TYPE xsddate_d.
-    DATA enable_emergency_log TYPE abap_boolean.
+    DATA counts             TYPE severity_counts.
+    DATA internal_errors    TYPE zif_cloud_logger=>internal_errors.
+    DATA context            TYPE string.
+    DATA timer_start        TYPE timestampl.
     " abap_true while the persistence holds an emergency log for the current main log
-    DATA emergency_log_open   TYPE abap_boolean.
-    DATA timer_start          TYPE timestampl.
-    DATA context              TYPE string.
-    DATA system               TYPE REF TO zif_cloud_logger_system.
-    DATA persistence          TYPE REF TO zif_cloud_logger_persistence.
-    DATA released             TYPE abap_boolean.
-    " abap_true while this instance holds the lock of the log it loaded
-    DATA lock_held            TYPE abap_boolean.
-    DATA effective_expiry     TYPE d.
+    DATA emergency_log_open TYPE abap_boolean.
+    " abap_true once the log is on the database, where other sessions can load it
+    DATA is_persisted       TYPE abap_boolean.
+    " abap_true while this instance holds the lock of its log
+    DATA lock_held          TYPE abap_boolean.
+    " abap_true once the trail has told that saving is switched off
+    DATA no_op_recorded     TYPE abap_boolean.
+    DATA released           TYPE abap_boolean.
 
-    " load( ) with the database access handed in, so tests can load without a database
+    CLASS-METHODS check_configuration
+      IMPORTING config TYPE zif_cloud_log=>configuration
+      RAISING   zcx_cloud_logger_error.
+
+    " The objects production loggers work with
+    CLASS-METHODS production_collaborators
+      RETURNING VALUE(result) TYPE collaborators.
+
+    " load( ) with the collaborators handed in, so tests can load without a
+    " database. Puts SY-MSG* of the caller back on every way out
     CLASS-METHODS load_from
       IMPORTING handle        TYPE balloghndl
-                trim_limit    TYPE i
-                !lock         TYPE abap_boolean
-                persistence   TYPE REF TO zif_cloud_logger_persistence
+                config        TYPE zif_cloud_log=>configuration
+                collaborators TYPE collaborators
       RETURNING VALUE(result) TYPE REF TO zif_cloud_logger
       RAISING   zcx_cloud_logger_error.
 
-    " Enters an instance into the multiton registry with its effective configuration
-    CLASS-METHODS register
-      IMPORTING logger TYPE REF TO zcl_cloud_logger.
+    " Header, lock, items - in this order: what another session saves before the
+    " lock is granted must be part of what is read
+    CLASS-METHODS attached_logger
+      IMPORTING handle        TYPE balloghndl
+                config        TYPE zif_cloud_log=>configuration
+                collaborators TYPE collaborators
+      RETURNING VALUE(result) TYPE REF TO zcl_cloud_logger
+      RAISING   zcx_cloud_logger_error.
+
+    " Header of a persisted log that no logger of this session holds yet. The
+    " caller releases the log
+    CLASS-METHODS header_of_free_log
+      IMPORTING handle        TYPE balloghndl
+                persistence   TYPE REF TO zif_cloud_logger_persistence
+      RETURNING VALUE(result) TYPE zif_cloud_logger_persistence=>loaded_log
+      RAISING   zcx_cloud_logger_error.
+
+    CLASS-METHODS lock_or_release
+      IMPORTING handle      TYPE balloghndl
+                header      TYPE zif_cloud_logger_persistence=>loaded_log
+                persistence TYPE REF TO zif_cloud_logger_persistence
+      RAISING   zcx_cloud_logger_error.
+
+    CLASS-METHODS complete_log
+      IMPORTING handle        TYPE balloghndl
+                persistence   TYPE REF TO zif_cloud_logger_persistence
+      RETURNING VALUE(result) TYPE zif_cloud_logger_persistence=>loaded_log
+      RAISING   zcx_cloud_logger_error.
+
+    " This instance with its effective configuration, as the registry keeps it
+    METHODS registry_entry
+      RETURNING VALUE(result) TYPE zif_cloud_logger=>t_logger_instance.
+
+    METHODS attach_to
+      IMPORTING loaded_log TYPE zif_cloud_logger_persistence=>loaded_log.
+
+    " Creates the Application Log and, on request, its emergency log. When one of
+    " them fails, nothing stays behind in Application Log memory
+    METHODS start_log
+      RAISING zcx_cloud_logger_error.
+
+    " Entries the internal error trail may have, 0 for no trail
+    METHODS trail_limit
+      RETURNING VALUE(result) TYPE i.
 
     " Guards every writing method: a released instance is a caller bug, not a silent no-op
     METHODS ensure_active
       RAISING zcx_cloud_logger_error.
 
-    " Expiry of a log created now: the configured date, else today plus the default
+    " Expiry of a log created now: the configured date, else today plus the
     " retention - or the date of the log this instance holds, when that is later
     METHODS default_expiry
       RETURNING VALUE(result) TYPE d.
@@ -229,15 +310,34 @@ CLASS zcl_cloud_logger DEFINITION
       IMPORTING symsg TYPE symsg
       RAISING   zcx_cloud_logger_error.
 
-    " One exception as Application Log item and internal entry, mirrored into
-    " the emergency log on request
-    METHODS add_exception
-      IMPORTING !exception TYPE REF TO cx_root
-                severity   TYPE symsgty
-                mirrored   TYPE abap_boolean
+    " The one way into the log for every kind of entry: Application Log item,
+    " internal entry, emergency log. Puts SY-MSG* of the caller back on every way
+    " out: the Application Log and XCO work with message statements of their own,
+    " and the caller may still need the message that was there before
+    " (MESSAGE ... INTO, log, RAISE ... USING MESSAGE)
+    METHODS write_entry
+      IMPORTING draft TYPE draft
       RAISING   zcx_cloud_logger_error.
 
-    " Adds a prepared entry to the internal log, stamping context, user, date and time
+    METHODS item_of
+      IMPORTING draft         TYPE draft
+      RETURNING VALUE(result) TYPE REF TO if_bali_item_setter.
+
+    " Text of the internal entry, never cut
+    METHODS text_of
+      IMPORTING draft         TYPE draft
+      RETURNING VALUE(result) TYPE string.
+
+    " Best-effort copy into the emergency log; a failure goes to the internal
+    " error trail. Abandon and terminate become error, the highest severity there
+    METHODS mirror
+      IMPORTING draft TYPE draft.
+
+    METHODS emergency_message_of
+      IMPORTING draft         TYPE draft
+      RETURNING VALUE(result) TYPE symsg.
+
+    " Adds an entry to the internal log, stamping context, user, date and time
     METHODS record_entry
       IMPORTING entry TYPE zif_cloud_logger=>t_log_messages.
 
@@ -270,23 +370,11 @@ CLASS zcl_cloud_logger DEFINITION
     " After a reset the emergency log is opened again; a failure is only trailed
     METHODS reopen_emergency_log.
 
-    " Best-effort mirrors to the emergency log; failures go to the internal error
-    " trail. Abandon and terminate are mirrored as error, the highest severity there
-    METHODS mirror_message
-      IMPORTING symsg TYPE symsg.
-
-    METHODS mirror_exception
-      IMPORTING !exception TYPE REF TO cx_root
-                severity   TYPE symsgty.
-
     METHODS delete_from_database.
 
     " Removes a log from Application Log memory - dropping the reference frees nothing
     CLASS-METHODS release_from_memory
       IMPORTING !log TYPE REF TO if_bali_log.
-
-    " Keeps the registry in step with the expiry of the log created by a reset
-    METHODS update_registered_expiry.
 
     " Entries read from the database were written by any program: their severity is
     " brought to the form every other entry has (upper case; blank or unknown: I)
@@ -294,9 +382,32 @@ CLASS zcl_cloud_logger DEFINITION
       IMPORTING entries       TYPE zif_cloud_logger=>log_messages
       RETURNING VALUE(result) TYPE zif_cloud_logger=>log_messages.
 
-    " Releases the lock taken by load( ); a failure goes to the internal error trail
+    " Locks the log against other sessions, unless it is locked already or the
+    " configuration says not to
+    METHODS take_lock
+      RAISING cx_bali_runtime.
+
+    " A log that is on the database may have been loaded elsewhere in the
+    " meantime: it is only saved again under the lock
+    METHODS require_lock
+      RAISING zcx_cloud_logger_error.
+
+    " After the first save. The save went well, so a refused lock does not raise:
+    " it goes to the trail, and the next save asks again
+    METHODS lock_saved_log.
+
+    " Releases the lock, if any; a failure goes to the internal error trail
     METHODS release_lock
       IMPORTING method_name TYPE string.
+
+    " Tells once that saving is switched off. Callers may save in a loop, and a
+    " note per call would push real problems out of the trail
+    METHODS record_no_op.
+
+    " Copies the Application Log items of the other logger; a refusal goes to the
+    " internal error trail
+    METHODS copy_items_from
+      IMPORTING external_log TYPE REF TO zif_cloud_logger.
 
     " Records a swallowed problem; either an exception or a plain text is supplied
     METHODS record_internal_error
@@ -339,138 +450,193 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                                   log_object = object ).
     ENDIF.
 
-    TRY.
-        DATA(instance) = logger_instances[ log_object    = object
-                                           log_subobject = subobject
-                                           extnumber     = ext_number ].
+    DATA(registered) = lcl_registry=>entry_of( object     = object
+                                               subobject  = subobject
+                                               ext_number = ext_number ).
 
-        " Existing instance found - a supplied parameter that differs from the
-        " stored value is a configuration conflict. Omitted parameters mean
-        " "no preference" and are therefore compatible.
-        DATA(mismatch) = xsdbool(
-             (     db_save              IS SUPPLIED
-               AND db_save              <> instance-db_save )
-          OR (     enable_emergency_log IS SUPPLIED
-               AND enable_emergency_log <> instance-enable_emergency_log )
-          OR (     expiry_date          IS SUPPLIED
-               AND expiry_date          IS NOT INITIAL
-               AND expiry_date          <> instance-expiry_date )
-          OR (     trim_limit           IS SUPPLIED
-               AND trim_limit           <> instance-trim_limit ) ).
+    IF registered-logger IS BOUND.
+      " A supplied parameter that differs from the stored value is a configuration
+      " conflict. Omitted parameters mean "no preference" and are compatible.
+      DATA(mismatch) = xsdbool(
+           (     db_save              IS SUPPLIED
+             AND db_save              <> registered-db_save )
+        OR (     enable_emergency_log IS SUPPLIED
+             AND enable_emergency_log <> registered-enable_emergency_log )
+        OR (     expiry_date          IS SUPPLIED
+             AND expiry_date          IS NOT INITIAL
+             AND expiry_date          <> registered-expiry_date )
+        OR (     trim_limit           IS SUPPLIED
+             AND trim_limit           <> registered-trim_limit ) ).
 
-        IF mismatch = abap_true.
-          RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>config_mismatch
-                                                      log_object = object ).
-        ENDIF.
+      IF mismatch = abap_true.
+        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>config_mismatch
+                                                    log_object = object ).
+      ENDIF.
 
-        result = instance-logger.
-        RETURN.
-
-      CATCH cx_sy_itab_line_not_found.
-        " no existing instance - fall through to creation
-    ENDTRY.
-
-    DATA(logger) = NEW zcl_cloud_logger( object               = object
-                                         subobject            = subobject
-                                         ext_number           = ext_number
-                                         db_save              = db_save
-                                         enable_emergency_log = enable_emergency_log
-                                         expiry_date          = expiry_date
-                                         trim_limit           = trim_limit ).
-
-    register( logger ).
-    result = logger.
-  ENDMETHOD.
-
-  METHOD constructor.
-    DATA effective_system TYPE REF TO zif_cloud_logger_system.
-
-    " The Application Log refuses a header without object, also for a log that is
-    " never saved; reported here by name instead of as a creation failure
-    IF object IS INITIAL.
-      RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>object_required
-                                                  log_object = object ).
-    ENDIF.
-
-    IF trim_limit < 0.
-      RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>invalid_trim_limit
-                                                  log_object = object ).
-    ENDIF.
-
-    effective_system = COND #( WHEN system IS BOUND
-                               THEN system
-                               ELSE NEW zcl_cloud_logger_system( ) ).
-    me->system      = effective_system.
-    me->persistence = COND #( WHEN persistence IS BOUND
-                              THEN persistence
-                              ELSE NEW zcl_cloud_logger_persistence( ) ).
-
-    me->object               = object.
-    me->subobject            = subobject.
-    me->ext_number           = ext_number.
-    me->expiry_date          = expiry_date.
-    me->enable_emergency_log = enable_emergency_log.
-    me->db_save              = db_save.
-    me->trim_limit           = trim_limit.
-    user_name                = effective_system->user_name( ).
-
-    IF loaded_log-log IS BOUND.
-      " Attach: the persisted log is the log, its items are the history
-      log_handle       = loaded_log-log.
-      log_messages     = normalized_entries( loaded_log-entries ).
-      effective_expiry = loaded_log-expiry_date.
-      count_entries( log_messages ).
+      result = registered-logger.
       RETURN.
     ENDIF.
 
-    " Creating the log must not cost the caller the message in SY-MSG*:
-    " MESSAGE ... INTO, then get_instance( )->log_syst_add( ) is one statement
-    DATA(caller_message) = effective_system->current_message( ).
-    DATA(expiry)         = default_expiry( ).
+    DATA(logger) = NEW zcl_cloud_logger(
+        config        = VALUE #( object               = object
+                                 subobject            = subobject
+                                 ext_number           = ext_number
+                                 expiry_date          = expiry_date
+                                 memory_only          = xsdbool( db_save = abap_false )
+                                 enable_emergency_log = enable_emergency_log
+                                 trim_limit           = trim_limit
+                                 without_trail        = xsdbool( trim_limit = 0 ) )
+        collaborators = production_collaborators( ) ).
 
-    log_handle       = create_log( expiry ).
-    effective_expiry = expiry.
+    lcl_registry=>enter( logger->registry_entry( ) ).
+    result = logger.
+  ENDMETHOD.
+
+  METHOD create.
+    result = NEW zcl_cloud_logger( config        = config
+                                   collaborators = production_collaborators( ) ).
+  ENDMETHOD.
+
+  METHOD production_collaborators.
+    result = VALUE #( system      = NEW zcl_cloud_logger_system( )
+                      persistence = NEW zcl_cloud_logger_persistence( ) ).
+  ENDMETHOD.
+
+  METHOD constructor.
+    check_configuration( config ).
+
+    me->config  = config.
+    system      = collaborators-system.
+    persistence = collaborators-persistence.
+    user_name   = system->user_name( ).
+
+    IF loaded_log-log IS BOUND.
+      attach_to( loaded_log ).
+    ELSE.
+      start_log( ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD check_configuration.
+    " The Application Log refuses a header without object, also for a log that is
+    " never saved; reported here by name instead of as a creation failure
+    IF config-object IS INITIAL.
+      RAISE EXCEPTION NEW zcx_cloud_logger_error( textid = zcx_cloud_logger_error=>object_required ).
+    ENDIF.
+
+    IF config-trim_limit < 0.
+      RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>invalid_trim_limit
+                                                  log_object = config-object ).
+    ENDIF.
+
+    IF config-retention_days < 0.
+      RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>invalid_retention
+                                                  log_object = config-object ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD attach_to.
+    " The persisted log is the log, its items are the history
+    log_handle       = loaded_log-log.
+    log_messages     = normalized_entries( loaded_log-entries ).
+    effective_expiry = loaded_log-expiry_date.
+    is_persisted     = abap_true.
+    count_entries( log_messages ).
+  ENDMETHOD.
+
+  METHOD start_log.
+    " Creating the log must not cost the caller the message in SY-MSG*, neither
+    " when it works (MESSAGE ... INTO, then get_instance( )->log_syst_add( )) nor
+    " when it fails (RAISE ... USING MESSAGE in the CATCH)
+    DATA(caller_message) = system->current_message( ).
 
     TRY.
+        effective_expiry = default_expiry( ).
+        log_handle       = create_log( effective_expiry ).
         open_emergency_log( ).
 
-      CATCH zcx_cloud_logger_error INTO DATA(emergency_error).
-        " No instance comes out of this constructor: the log created for it must
-        " not stay behind in Application Log memory
+      CATCH zcx_cloud_logger_error INTO DATA(error).
         release_from_memory( log_handle ).
-        RAISE EXCEPTION emergency_error.
+        system->restore_message( caller_message ).
+        RAISE EXCEPTION error.
     ENDTRY.
 
-    effective_system->restore_message( caller_message ).
+    system->restore_message( caller_message ).
   ENDMETHOD.
 
   METHOD load.
-    result = load_from( handle      = handle
-                        trim_limit  = trim_limit
-                        lock        = lock
-                        persistence = NEW zcl_cloud_logger_persistence( ) ).
+    result = load_from( handle        = handle
+                        config        = VALUE #( without_lock  = xsdbool( lock = abap_false )
+                                                 trim_limit    = trim_limit
+                                                 without_trail = xsdbool( trim_limit = 0 ) )
+                        collaborators = production_collaborators( ) ).
   ENDMETHOD.
 
   METHOD load_from.
+    DATA(caller_message) = collaborators-system->current_message( ).
+
+    TRY.
+        DATA(logger) = attached_logger( handle        = handle
+                                        config        = config
+                                        collaborators = collaborators ).
+
+      CATCH zcx_cloud_logger_error INTO DATA(error).
+        collaborators-system->restore_message( caller_message ).
+        RAISE EXCEPTION error.
+    ENDTRY.
+
+    collaborators-system->restore_message( caller_message ).
+    lcl_registry=>enter( logger->registry_entry( ) ).
+    result = logger.
+  ENDMETHOD.
+
+  METHOD attached_logger.
     " Checked before the database is read: an invalid value needs no round trip
-    IF trim_limit < 0.
+    IF config-trim_limit < 0.
       RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>invalid_trim_limit
                                                   log_handle = handle ).
     ENDIF.
 
+    DATA(persistence) = collaborators-persistence.
+    DATA(header)      = header_of_free_log( handle      = handle
+                                            persistence = persistence ).
+
+    IF config-without_lock = abap_false.
+      lock_or_release( handle      = handle
+                       header      = header
+                       persistence = persistence ).
+    ENDIF.
+
+    " The Application Log does not load a log that is in its memory already. The
+    " lock belongs to the session and outlives the header
+    release_from_memory( header-log ).
+
+    DATA(loaded) = complete_log( handle      = handle
+                                 persistence = persistence ).
+
+    result = NEW zcl_cloud_logger( config        = VALUE #( BASE config
+                                                            object     = loaded-object
+                                                            subobject  = loaded-subobject
+                                                            ext_number = loaded-external_id )
+                                   collaborators = collaborators
+                                   loaded_log    = loaded ).
+    result->lock_held = xsdbool( config-without_lock = abap_false ).
+  ENDMETHOD.
+
+  METHOD header_of_free_log.
     " A log that is still held by a live logger cannot be loaded a second time -
     " the Application Log itself refuses it - so the session check comes first,
     " by handle, to report the real reason instead of a generic load failure.
-    LOOP AT logger_instances REFERENCE INTO DATA(active).
-      IF active->logger->get_handle( ) = handle.
-        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>already_active
-                                                    log_object = active->log_object
-                                                    log_handle = handle ).
-      ENDIF.
-    ENDLOOP.
+    DATA(active) = lcl_registry=>entry_with_handle( handle ).
+
+    IF active-logger IS BOUND.
+      RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>already_active
+                                                  log_object = active-log_object
+                                                  log_handle = handle ).
+    ENDIF.
 
     TRY.
-        DATA(loaded) = persistence->load_log( handle ).
+        result = persistence->load_header( handle ).
 
       CATCH cx_bali_runtime INTO DATA(error).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_loading
@@ -478,102 +644,192 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
                                                     log_handle = handle ).
     ENDTRY.
 
-    IF line_exists( logger_instances[ log_object    = loaded-object
-                                      log_subobject = loaded-subobject
-                                      extnumber     = loaded-external_id ] ).
-      " The log is in memory by now and nobody will own it: give it back
-      release_from_memory( loaded-log ).
+    active = lcl_registry=>entry_of( object     = result-object
+                                     subobject  = result-subobject
+                                     ext_number = result-external_id ).
+
+    IF active-logger IS BOUND.
+      " The header is in memory by now and nobody will own it: give it back
+      release_from_memory( result-log ).
 
       RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>already_active
-                                                  log_object = loaded-object
+                                                  log_object = result-object
                                                   log_handle = handle ).
     ENDIF.
-
-    DATA(logger) = NEW zcl_cloud_logger( object      = loaded-object
-                                         subobject   = loaded-subobject
-                                         ext_number  = loaded-external_id
-                                         db_save     = abap_true
-                                         trim_limit  = trim_limit
-                                         persistence = persistence
-                                         loaded_log  = loaded ).
-
-    " The Application Log saves a loaded log over what another session saved in
-    " the meantime, and it does not check locks when it saves: only a lock taken
-    " here keeps two writers of the same log apart
-    IF lock = abap_true.
-      TRY.
-          persistence->lock_log( loaded-log ).
-
-        CATCH cx_bali_runtime INTO DATA(lock_error).
-          release_from_memory( loaded-log ).
-
-          RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>log_locked
-                                                      previous   = lock_error
-                                                      log_object = loaded-object
-                                                      log_handle = handle ).
-      ENDTRY.
-
-      logger->lock_held = abap_true.
-    ENDIF.
-
-    register( logger ).
-    result = logger.
   ENDMETHOD.
 
-  METHOD register.
-    " The registry keeps the effective expiry, so a later caller who spells out
-    " the default explicitly is not reported as a configuration conflict
-    INSERT VALUE #( log_object           = logger->object
-                    log_subobject        = logger->subobject
-                    extnumber            = logger->ext_number
-                    db_save              = logger->db_save
-                    enable_emergency_log = logger->enable_emergency_log
-                    expiry_date          = logger->effective_expiry
-                    trim_limit           = logger->trim_limit
-                    logger               = logger ) INTO TABLE logger_instances.
+  METHOD lock_or_release.
+    " The Application Log saves a loaded log over what another session saved in
+    " the meantime, and it does not check locks when it saves: only the lock
+    " keeps two writers of the same log apart
+    TRY.
+        persistence->lock_log( header-log ).
+
+      CATCH cx_bali_runtime INTO DATA(error).
+        release_from_memory( header-log ).
+
+        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>log_locked
+                                                    previous   = error
+                                                    log_object = header-object
+                                                    log_handle = handle ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD complete_log.
+    TRY.
+        result = persistence->load_log( handle ).
+
+      CATCH cx_bali_runtime INTO DATA(error).
+        " Header readable, items not: a lock taken before ends with the session,
+        " there is no log left to give it back with
+        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_loading
+                                                    previous   = error
+                                                    log_handle = handle ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD registry_entry.
+    " The effective expiry, so a later caller who spells out the default
+    " explicitly is not reported as a configuration conflict
+    result = VALUE #( log_object           = config-object
+                      log_subobject        = config-subobject
+                      extnumber            = config-ext_number
+                      db_save              = xsdbool( config-memory_only = abap_false )
+                      enable_emergency_log = config-enable_emergency_log
+                      expiry_date          = effective_expiry
+                      trim_limit           = trail_limit( )
+                      logger               = me ).
+  ENDMETHOD.
+
+  METHOD trail_limit.
+    result = COND #( WHEN config-without_trail = abap_true
+                     THEN 0
+                     WHEN config-trim_limit = 0
+                     THEN zif_cloud_logger=>c_default_trim_limit
+                     ELSE config-trim_limit ).
+  ENDMETHOD.
+
+  METHOD write_entry.
+    DATA(caller_message) = system->current_message( ).
+
+    TRY.
+        DATA(item) = item_of( draft ).
+
+        log_handle->add_item( item ).
+
+        record_entry( VALUE #( symsg   = draft-symsg
+                               item    = item
+                               message = text_of( draft ) ) ).
+
+        mirror( draft ).
+
+      CATCH cx_bali_runtime INTO DATA(error).
+        system->restore_message( caller_message ).
+        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
+                                                    previous   = error
+                                                    log_object = config-object ).
+    ENDTRY.
+
+    system->restore_message( caller_message ).
+  ENDMETHOD.
+
+  METHOD item_of.
+    IF draft-exception IS BOUND.
+      result = cl_bali_exception_setter=>create( severity  = draft-symsg-msgty
+                                                 exception = draft-exception ).
+    ELSEIF draft-symsg-msgid IS NOT INITIAL.
+      result = cl_bali_message_setter=>create( severity   = draft-symsg-msgty
+                                               id         = draft-symsg-msgid
+                                               number     = draft-symsg-msgno
+                                               variable_1 = draft-symsg-msgv1
+                                               variable_2 = draft-symsg-msgv2
+                                               variable_3 = draft-symsg-msgv3
+                                               variable_4 = draft-symsg-msgv4 ).
+    ELSE.
+      result = cl_bali_free_text_setter=>create( severity = draft-symsg-msgty
+                                                 text     = CONV #( apply_context( draft-text ) ) ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD text_of.
+    IF draft-exception IS BOUND.
+      result = draft-exception->get_text( ).
+    ELSEIF draft-symsg-msgid IS NOT INITIAL.
+      result = resolve_message_text( symsg    = draft-symsg
+                                     fallback = draft-text ).
+    ELSE.
+      result = draft-text.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD mirror.
+    IF emergency_log_open = abap_false OR draft-is_previous = abap_true.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        IF draft-exception IS BOUND.
+          persistence->mirror_exception(
+              exception = draft-exception
+              severity  = zcl_cloud_logger_conversion=>emergency_severity( draft-symsg-msgty ) ).
+        ELSE.
+          persistence->mirror_message( emergency_message_of( draft ) ).
+        ENDIF.
+
+      CATCH cx_root INTO DATA(error).
+        " The emergency log is best-effort and must never break the main flow;
+        " the trail makes an "all mirrors failed" situation visible.
+        record_internal_error( method_name = `mirror_to_emergency_log`
+                               exception   = error ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD emergency_message_of.
+    " Free text goes as the carrier message: XCO's add_text has no severity, and an
+    " emergency log where errors show as green is useless. With the context, like
+    " the main item: the emergency log is read when the main log is gone, and must
+    " say which document a line belongs to.
+    result = COND #( WHEN draft-symsg-msgid IS NOT INITIAL
+                     THEN draft-symsg
+                     ELSE zcl_cloud_logger_conversion=>text_to_symsg(
+                              text  = apply_context( draft-text )
+                              msgty = draft-symsg-msgty ) ).
+
+    result-msgty = zcl_cloud_logger_conversion=>emergency_severity( draft-symsg-msgty ).
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~error.
+    log_string_add( string = text
+                    msgty  = c_message_type-error ).
+    self = me.
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~warning.
+    log_string_add( string = text
+                    msgty  = c_message_type-warning ).
+    self = me.
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~info.
+    log_string_add( string = text
+                    msgty  = c_message_type-information ).
+    self = me.
+  ENDMETHOD.
+
+  METHOD zif_cloud_log~success.
+    log_string_add( string = text
+                    msgty  = c_message_type-success ).
+    self = me.
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_string_add.
     self = me.
     ensure_active( ).
 
-    DATA(severity) = zcl_cloud_logger_conversion=>normalized_severity(
-                         msgty    = msgty
-                         fallback = c_default_message_attributes-type ).
-
-    DATA(persisted_text) = apply_context( string ).
-
-    " The Application Log and XCO work with message statements of their own and
-    " leave those messages in SY-MSG*. The caller may still need the one that was
-    " there before (MESSAGE ... INTO, log, RAISE ... USING MESSAGE): it is put
-    " back on every way out. The same in the other methods that write an entry.
-    DATA(caller_message) = system->current_message( ).
-
-    TRY.
-        DATA(item) = cl_bali_free_text_setter=>create( severity = severity
-                                                       text     = CONV #( persisted_text ) ).
-
-        log_handle->add_item( item ).
-
-        record_entry( VALUE #( symsg   = VALUE #( msgty = severity )
-                               item    = item
-                               message = string ) ).
-
-        " Mirrored as the carrier message, not as free text: XCO's add_text has no
-        " severity, and an emergency log where errors show as green is useless.
-        " With the context, like the main item: the emergency log is read when
-        " the main log is gone, and must say which document a line belongs to.
-        mirror_message( zcl_cloud_logger_conversion=>text_to_symsg( text  = persisted_text
-                                                                    msgty = severity ) ).
-
-      CATCH cx_bali_runtime INTO DATA(error).
-        system->restore_message( caller_message ).
-        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
-                                                    previous   = error
-                                                    log_object = object ).
-    ENDTRY.
-
-    system->restore_message( caller_message ).
+    write_entry( VALUE #( symsg = VALUE #( msgty = zcl_cloud_logger_conversion=>normalized_severity(
+                                                       msgty    = msgty
+                                                       fallback = c_default_message_attributes-type ) )
+                          text  = string ) ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_message_add.
@@ -586,37 +842,10 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     ENDIF.
 
     " A message without a valid severity would be invisible to every log_contains_* query
-    DATA(message) = VALUE symsg( BASE symsg
-                                 msgty = zcl_cloud_logger_conversion=>normalized_severity(
-                                             msgty    = symsg-msgty
-                                             fallback = c_default_message_attributes-type ) ).
-    DATA(caller_message) = system->current_message( ).
-
-    TRY.
-        DATA(item) = cl_bali_message_setter=>create( severity   = message-msgty
-                                                     id         = message-msgid
-                                                     number     = message-msgno
-                                                     variable_1 = message-msgv1
-                                                     variable_2 = message-msgv2
-                                                     variable_3 = message-msgv3
-                                                     variable_4 = message-msgv4 ).
-
-        log_handle->add_item( item ).
-
-        record_entry( VALUE #( symsg   = message
-                               item    = item
-                               message = resolve_message_text( message ) ) ).
-
-        mirror_message( message ).
-
-      CATCH cx_bali_runtime INTO DATA(error).
-        system->restore_message( caller_message ).
-        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
-                                                    previous   = error
-                                                    log_object = object ).
-    ENDTRY.
-
-    system->restore_message( caller_message ).
+    write_entry( VALUE #( symsg = VALUE #( BASE symsg
+                                           msgty = zcl_cloud_logger_conversion=>normalized_severity(
+                                                       msgty    = symsg-msgty
+                                                       fallback = c_default_message_attributes-type ) ) ) ).
   ENDMETHOD.
 
   METHOD log_variables_as_text.
@@ -645,9 +874,12 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     DATA(entry_severity) = zcl_cloud_logger_conversion=>normalized_severity( msgty    = severity
                                                                              fallback = c_message_type-error ).
 
-    add_exception( exception = exception
-                   severity  = entry_severity
-                   mirrored  = abap_true ).
+    " The T100 key is kept, so that search, RAP and BAPIRET2 conversions see the
+    " real message instead of free text
+    write_entry( VALUE #( symsg     = zcl_cloud_logger_conversion=>symsg_from_exception(
+                                          exception = exception
+                                          severity  = entry_severity )
+                          exception = exception ) ).
 
     IF include_previous = abap_false.
       RETURN.
@@ -658,43 +890,12 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     " emergency log has them already: XCO writes the previous exceptions of
     " the exception it is given (seen on S/4HANA 2025 FPS01).
     LOOP AT zcl_cloud_logger_conversion=>previous_exceptions( exception ) INTO DATA(cause).
-      add_exception( exception = cause
-                     severity  = entry_severity
-                     mirrored  = abap_false ).
+      write_entry( VALUE #( symsg       = zcl_cloud_logger_conversion=>symsg_from_exception(
+                                              exception = cause
+                                              severity  = entry_severity )
+                            exception   = cause
+                            is_previous = abap_true ) ).
     ENDLOOP.
-  ENDMETHOD.
-
-  METHOD add_exception.
-    DATA(caller_message) = system->current_message( ).
-
-    TRY.
-        DATA(item) = cl_bali_exception_setter=>create( severity  = severity
-                                                       exception = exception ).
-
-        log_handle->add_item( item ).
-
-        " Keep the T100 key so that search, RAP and BAPIRET2 conversions see the
-        " real message instead of free text; the resolved text comes from the
-        " exception itself.
-        record_entry( VALUE #( symsg   = zcl_cloud_logger_conversion=>symsg_from_exception(
-                                             exception = exception
-                                             severity  = severity )
-                               item    = item
-                               message = exception->get_text( ) ) ).
-
-        IF mirrored = abap_true.
-          mirror_exception( exception = exception
-                            severity  = severity ).
-        ENDIF.
-
-      CATCH cx_bali_runtime INTO DATA(error).
-        system->restore_message( caller_message ).
-        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
-                                                    previous   = error
-                                                    log_object = object ).
-    ENDTRY.
-
-    system->restore_message( caller_message ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_bapiret2_structure_add.
@@ -702,50 +903,27 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     ensure_active( ).
 
     " BAPIs leave the type of a success message blank now and then
-    DATA(row) = VALUE bapiret2( BASE bapiret2
-                                type = zcl_cloud_logger_conversion=>normalized_severity(
-                                           msgty    = bapiret2-type
-                                           fallback = c_message_type-success ) ).
+    DATA(severity) = zcl_cloud_logger_conversion=>normalized_severity( msgty    = bapiret2-type
+                                                                       fallback = c_message_type-success ).
 
-    IF row-id IS INITIAL.
+    IF bapiret2-id IS INITIAL.
       " No message class, no T100 message: the text of the BAPI is all there is.
       " A row without class and without text says nothing and is ignored.
-      IF row-message IS NOT INITIAL.
-        log_string_add( string = CONV #( row-message )
-                        msgty  = row-type ).
+      IF bapiret2-message IS NOT INITIAL.
+        log_string_add( string = CONV #( bapiret2-message )
+                        msgty  = severity ).
       ENDIF.
       RETURN.
     ENDIF.
 
-    DATA(caller_message) = system->current_message( ).
-
-    TRY.
-        DATA(item)  = cl_bali_message_setter=>create_from_bapiret2( row ).
-        DATA(symsg) = VALUE symsg( msgid = row-id
-                                   msgno = row-number
-                                   msgty = row-type
-                                   msgv1 = row-message_v1
-                                   msgv2 = row-message_v2
-                                   msgv3 = row-message_v3
-                                   msgv4 = row-message_v4 ).
-
-        log_handle->add_item( item ).
-
-        record_entry( VALUE #( symsg   = symsg
-                               item    = item
-                               message = resolve_message_text( symsg    = symsg
-                                                               fallback = CONV #( row-message ) ) ) ).
-
-        mirror_message( symsg ).
-
-      CATCH cx_bali_runtime INTO DATA(error).
-        system->restore_message( caller_message ).
-        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_logging
-                                                    previous   = error
-                                                    log_object = object ).
-    ENDTRY.
-
-    system->restore_message( caller_message ).
+    write_entry( VALUE #( symsg = VALUE #( msgty = severity
+                                           msgid = bapiret2-id
+                                           msgno = bapiret2-number
+                                           msgv1 = bapiret2-message_v1
+                                           msgv2 = bapiret2-message_v2
+                                           msgv3 = bapiret2-message_v3
+                                           msgv4 = bapiret2-message_v4 )
+                          text  = CONV #( bapiret2-message ) ) ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~log_bapiret2_table_add.
@@ -809,23 +987,29 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    copy_items_from( external_log ).
+
+    " In memory in any case: when the Application Log refuses the copy, an error
+    " of the other logger must still be visible to log_contains_error( )
+    DATA(merged) = external_log->get_messages( ).
+
+    INSERT LINES OF merged                               INTO TABLE log_messages.
+    INSERT LINES OF external_log->get_internal_errors( ) INTO TABLE internal_errors.
+    count_entries( merged ).
+
+    " Keep the merged trail chronological so trimming evicts the oldest entries;
+    " STABLE, because entries of the same instant must keep their order
+    SORT internal_errors STABLE BY timestamp.
+    trim_internal_errors( ).
+  ENDMETHOD.
+
+  METHOD copy_items_from.
     TRY.
         DATA(external_handle) = external_log->get_log_handle( ).
 
         IF external_handle IS BOUND.
           log_handle->add_all_items_from_other_log( external_handle ).
         ENDIF.
-
-        DATA(merged) = external_log->get_messages( ).
-
-        INSERT LINES OF merged                               INTO TABLE log_messages.
-        INSERT LINES OF external_log->get_internal_errors( ) INTO TABLE internal_errors.
-        count_entries( merged ).
-
-        " Keep the merged trail chronological so trimming evicts the oldest entries;
-        " STABLE, because entries of the same instant must keep their order
-        SORT internal_errors STABLE BY timestamp.
-        trim_internal_errors( ).
 
       CATCH cx_bali_runtime INTO DATA(error).
         record_internal_error( method_name = `merge_logs`
@@ -837,14 +1021,12 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     self = me.
     ensure_active( ).
 
-    IF db_save = abap_false.
-      " Record the no-op in the internal diagnostic trail. We deliberately do NOT
-      " write to the user-facing log here: callers may invoke save_application_log
-      " in a loop, and a per-call warning would flood log_messages with noise.
-      record_internal_error( method_name = `save_application_log`
-                             error_text  = CONV #( 'db_save is disabled - no-op'(007) ) ).
+    IF config-memory_only = abap_true.
+      record_no_op( ).
       RETURN.
     ENDIF.
+
+    require_lock( ).
 
     TRY.
         persistence->save_log( log                        = log_handle
@@ -854,7 +1036,56 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
       CATCH cx_bali_runtime INTO DATA(error).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_release
                                                     previous   = error
-                                                    log_object = object ).
+                                                    log_object = config-object ).
+    ENDTRY.
+
+    is_persisted = abap_true.
+    lock_saved_log( ).
+  ENDMETHOD.
+
+  METHOD record_no_op.
+    " The trail, not the user-facing log: saving is switched off on purpose
+    IF no_op_recorded = abap_true.
+      RETURN.
+    ENDIF.
+
+    no_op_recorded = abap_true.
+    record_internal_error( method_name = `save_application_log`
+                           error_text  = CONV #( 'db_save is disabled - no-op'(007) ) ).
+  ENDMETHOD.
+
+  METHOD take_lock.
+    IF config-without_lock = abap_true OR lock_held = abap_true.
+      RETURN.
+    ENDIF.
+
+    persistence->lock_log( log_handle ).
+    lock_held = abap_true.
+  ENDMETHOD.
+
+  METHOD require_lock.
+    IF is_persisted = abap_false.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        take_lock( ).
+
+      CATCH cx_bali_runtime INTO DATA(error).
+        RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>log_locked
+                                                    previous   = error
+                                                    log_object = config-object
+                                                    log_handle = log_handle->get_handle( ) ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD lock_saved_log.
+    TRY.
+        take_lock( ).
+
+      CATCH cx_bali_runtime INTO DATA(error).
+        record_internal_error( method_name = `save_application_log (lock)`
+                               exception   = error ).
     ENDTRY.
   ENDMETHOD.
 
@@ -891,22 +1122,14 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     CLEAR timer_start.
     CLEAR context.
     CLEAR emergency_log_open.
+    CLEAR is_persisted.
 
-    update_registered_expiry( ).
+    lcl_registry=>refresh( registry_entry( ) ).
     reopen_emergency_log( ).
   ENDMETHOD.
 
   METHOD zif_cloud_logger~free.
-    " Only the instance that owns the registry entry may drop it. A second free( )
-    " on a stale reference must not orphan the instance created in the meantime.
-    DATA(registered) = VALUE #( logger_instances[ log_object    = object
-                                                  log_subobject = subobject
-                                                  extnumber     = ext_number ]-logger OPTIONAL ).
-    IF registered = me.
-      DELETE logger_instances WHERE log_object    = object
-                                AND log_subobject = subobject
-                                AND extnumber     = ext_number.
-    ENDIF.
+    lcl_registry=>leave( registry_entry( ) ).
 
     released = abap_true.
     " The trail is cleared below, so a lock that stays is not reported: it ends with the session
@@ -1056,26 +1279,29 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
   METHOD zif_cloud_logger~clear_internal_errors.
     self = me.
     CLEAR internal_errors.
+    CLEAR no_op_recorded.
   ENDMETHOD.
 
   METHOD ensure_active.
     IF released = abap_true.
       RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>instance_released
-                                                  log_object = object ).
+                                                  log_object = config-object ).
     ENDIF.
   ENDMETHOD.
 
   METHOD default_expiry.
-    IF expiry_date IS NOT INITIAL.
-      result = expiry_date.
+    IF config-expiry_date IS NOT INITIAL.
+      result = config-expiry_date.
       RETURN.
     ENDIF.
 
-    " Without a configured date the default retention counts from today. A
-    " loaded log brings the date it was created with: it stays when it is the
-    " later one, so a reset neither inherits a date of the past nor shortens a
-    " long retention
-    DATA(from_today) = CONV d( system->system_date( ) + zif_cloud_logger=>c_default_expiry_days ).
+    " Without a configured date the retention counts from today. A loaded log
+    " brings the date it was created with: it stays when it is the later one, so
+    " a reset neither inherits a date of the past nor shortens a long retention
+    DATA(retention)  = COND i( WHEN config-retention_days IS INITIAL
+                               THEN zif_cloud_logger=>c_default_expiry_days
+                               ELSE config-retention_days ).
+    DATA(from_today) = CONV d( system->system_date( ) + retention ).
 
     result = COND #( WHEN effective_expiry > from_today
                      THEN effective_expiry
@@ -1085,16 +1311,19 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
   METHOD create_log.
     TRY.
         result = cl_bali_log=>create( ).
-        result->set_header( cl_bali_header_setter=>create( object      = object
-                                                           subobject   = subobject
-                                                           external_id = ext_number
-                              )->set_expiry( expiry_date       = expiry
-                                             keep_until_expiry = abap_true ) ).
+        result->set_header( cl_bali_header_setter=>create(
+                                object      = config-object
+                                subobject   = config-subobject
+                                external_id = config-ext_number
+                              )->set_expiry(
+                                expiry_date       = expiry
+                                keep_until_expiry = xsdbool( config-deletable_before_expiry = abap_false ) ) ).
 
       CATCH cx_bali_runtime cx_uuid_error INTO DATA(error).
+        release_from_memory( result ).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_creation
                                                     previous   = error
-                                                    log_object = object ).
+                                                    log_object = config-object ).
     ENDTRY.
   ENDMETHOD.
 
@@ -1155,7 +1384,7 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD open_emergency_log.
-    IF enable_emergency_log = abap_false.
+    IF config-enable_emergency_log = abap_false.
       RETURN.
     ENDIF.
 
@@ -1164,10 +1393,10 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     " Without external id the handle of the main log ties the two logs together
     TRY.
         persistence->open_emergency_log(
-            object      = object
-            subobject   = subobject
-            external_id = COND #( WHEN ext_number IS NOT INITIAL
-                                  THEN ext_number
+            object      = config-object
+            subobject   = config-subobject
+            external_id = COND #( WHEN config-ext_number IS NOT INITIAL
+                                  THEN config-ext_number
                                   ELSE log_handle->get_handle( ) ) ).
         emergency_log_open = abap_true.
         system->restore_message( caller_message ).
@@ -1176,7 +1405,7 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
         system->restore_message( caller_message ).
         RAISE EXCEPTION NEW zcx_cloud_logger_error( textid     = zcx_cloud_logger_error=>error_in_emergency_log
                                                     previous   = error
-                                                    log_object = object ).
+                                                    log_object = config-object ).
     ENDTRY.
   ENDMETHOD.
 
@@ -1188,41 +1417,6 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
 
       CATCH zcx_cloud_logger_error INTO DATA(error).
         record_internal_error( method_name = `reset_appl_log (emergency log recreation)`
-                               exception   = error ).
-    ENDTRY.
-  ENDMETHOD.
-
-  METHOD mirror_message.
-    IF emergency_log_open = abap_false.
-      RETURN.
-    ENDIF.
-
-    DATA(mirrored) = VALUE symsg( BASE symsg
-                                  msgty = zcl_cloud_logger_conversion=>emergency_severity( symsg-msgty ) ).
-
-    TRY.
-        persistence->mirror_message( mirrored ).
-
-      CATCH cx_root INTO DATA(error).
-        " The emergency log is best-effort and must never break the main flow;
-        " the trail makes an "all mirrors failed" situation visible.
-        record_internal_error( method_name = `mirror_to_emergency_log`
-                               exception   = error ).
-    ENDTRY.
-  ENDMETHOD.
-
-  METHOD mirror_exception.
-    IF emergency_log_open = abap_false.
-      RETURN.
-    ENDIF.
-
-    TRY.
-        persistence->mirror_exception(
-            exception = exception
-            severity  = zcl_cloud_logger_conversion=>emergency_severity( severity ) ).
-
-      CATCH cx_root INTO DATA(error).
-        record_internal_error( method_name = `mirror_to_emergency_log`
                                exception   = error ).
     ENDTRY.
   ENDMETHOD.
@@ -1271,18 +1465,6 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
     ENDTRY.
   ENDMETHOD.
 
-  METHOD update_registered_expiry.
-    " Like free( ): only the instance that owns the registry entry touches it
-    DATA(registered) = VALUE #( logger_instances[ log_object    = object
-                                                  log_subobject = subobject
-                                                  extnumber     = ext_number ]-logger OPTIONAL ).
-    IF registered = me.
-      logger_instances[ log_object    = object
-                        log_subobject = subobject
-                        extnumber     = ext_number ]-expiry_date = effective_expiry.
-    ENDIF.
-  ENDMETHOD.
-
   METHOD record_internal_error.
     INSERT VALUE #( timestamp  = system->now( )
                     method     = method_name
@@ -1305,8 +1487,10 @@ CLASS zcl_cloud_logger IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD trim_internal_errors.
-    IF lines( internal_errors ) > trim_limit.
-      DELETE internal_errors FROM 1 TO ( lines( internal_errors ) - trim_limit ).
+    DATA(surplus) = lines( internal_errors ) - trail_limit( ).
+
+    IF surplus > 0.
+      DELETE internal_errors FROM 1 TO surplus.
     ENDIF.
   ENDMETHOD.
 

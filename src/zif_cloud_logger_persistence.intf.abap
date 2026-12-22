@@ -19,6 +19,18 @@ INTERFACE zif_cloud_logger_persistence
       entries     TYPE zif_cloud_logger=>log_messages,
     END OF loaded_log.
 
+  "! Loads only the header of a persisted log: <em>entries</em> stay initial. With
+  "! it a caller can check the key and take the lock before the items are read.
+  "! The Application Log does not load a log that is in its memory already: the
+  "! caller releases <em>log</em> before {@link zif_cloud_logger_persistence.METH:load_log}.
+  "! @parameter handle          | Application Log handle (BALLOGHNDL)
+  "! @parameter result          | Log object and header data
+  "! @raising   cx_bali_runtime | No log with this handle, or it could not be read
+  METHODS load_header
+    IMPORTING handle        TYPE balloghndl
+    RETURNING VALUE(result) TYPE loaded_log
+    RAISING   cx_bali_runtime.
+
   "! Loads a persisted log by its handle and maps the items to internal log entries.
   "! @parameter handle          | Application Log handle (BALLOGHNDL)
   "! @parameter result          | Log object, header data and entries

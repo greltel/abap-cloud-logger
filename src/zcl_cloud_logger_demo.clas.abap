@@ -1,7 +1,7 @@
 "! <p class="shorttext synchronized" lang="en">Cloud Logger demo - run with F9 in ADT</p>
-"! Shows the typical flow: get an instance, log different kinds of entries,
+"! Shows the typical flow: create a logger, log different kinds of entries,
 "! query the log and show it on the ADT console. Nothing is persisted
-"! (<em>db_save = abap_false</em>); set it to abap_true and call
+"! (<em>memory_only</em>); leave the field out and call
 "! <em>save_application_log( )</em> to write to the Application Log.
 CLASS zcl_cloud_logger_demo DEFINITION
   PUBLIC
@@ -27,11 +27,12 @@ CLASS zcl_cloud_logger_demo IMPLEMENTATION.
 
   METHOD if_oo_adt_classrun~main.
     TRY.
-        DATA(logger) = zcl_cloud_logger=>get_instance( object     = demo_object
-                                                       subobject  = demo_subobject
-                                                       ext_number = demo_ext_number
-                                                       db_save    = abap_false ).
+        DATA(logger) = zcl_cloud_logger=>create( VALUE #( object      = demo_object
+                                                          subobject   = demo_subobject
+                                                          ext_number  = demo_ext_number
+                                                          memory_only = abap_true ) ).
 
+        logger->info( `Demo started` ).
         log_a_typical_process( logger ).
 
         out->write( |Contains errors: { logger->log_contains_error( ) }| ).
