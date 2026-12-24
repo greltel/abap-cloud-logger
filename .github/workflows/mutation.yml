@@ -15,3 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: greltel/abap-mutation-testing@v1
+        with:
+          exclude: |
+            *_demo
+            *_benchmark
